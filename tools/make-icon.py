@@ -50,10 +50,14 @@ def grey(v):
     return (v,) * 3
 
 def trackpad(g, x0, y0, x1, y1):
-    """One large square with a cut beyond the middle: touch area above it, button below."""
-    g.shape(rect(x0, y0, x1, y1), GE, K, W, GB)
-    cut = y0 + (y1 - y0) * 7 // 10
-    g.put(rect(x0 + 1, cut, x1 - 1, cut), K)
+    """As on the iBook: a little wider than tall, rounded (more at the bottom), and cut just past the
+    middle into the touch area above and the button below."""
+    pts = rect(x0, y0, x1, y1) - {(x0, y0), (x1, y0), (x0, y1), (x1, y1)}
+    if x1 - x0 > 8:
+        pts -= {(x0 + 1, y1), (x1 - 1, y1), (x0, y1 - 1), (x1, y1 - 1)}
+    g.shape(pts, GE, G5, W, GD)
+    cut = y0 + int((y1 - y0) * 0.55 + 0.5)
+    g.put(rect(x0 + 1, cut, x1 - 1, cut), G5)
     g.put(rect(x0 + 1, cut + 1, x1 - 2, cut + 1), W)
 
 def driver(n):
@@ -63,11 +67,11 @@ def driver(n):
         piece = (rect(3, 8, 24, 28) | disc(13.5, 6, 4.3) | disc(26, 18, 4.3)) - disc(3, 18, 3.4)
         g.shape(shift(piece, 0, 2), G7, K)                        # thickness
         g.shape(piece, grey(0xCC), K, W, grey(0x99))
-        trackpad(g, 8, 11, 21, 25)
+        trackpad(g, 7, 12, 22, 25)
     else:
         piece = (rect(1, 4, 12, 14) | disc(6.5, 3, 2.3) | disc(13, 9, 2.3)) - disc(1, 9, 1.6)
         g.shape(piece, grey(0xCC), K, W, grey(0x99))
-        trackpad(g, 3, 5, 10, 13)
+        trackpad(g, 2, 5, 11, 13)
     return g.p
 
 def panel(n):
@@ -75,13 +79,13 @@ def panel(n):
     g = Icon(n)
     if n == 32:
         g.shape(rect(2, 1, 29, 21), grey(0xCC), K, W, grey(0x99))
-        trackpad(g, 9, 3, 22, 19)
+        trackpad(g, 6, 3, 25, 19)
         g.shape(rect(2, 23, 29, 30), grey(0xCC), K, W, grey(0x99))
         g.put(rect(5, 26, 26, 26), G5); g.put(rect(5, 27, 26, 27), W)
         g.shape(rect(17, 24, 21, 29), GE, K, W, GA)               # the slider's knob
     else:
         g.shape(rect(0, 0, 15, 11), grey(0xCC), K, W)
-        trackpad(g, 4, 1, 11, 10)
+        trackpad(g, 3, 1, 12, 10)
         g.shape(rect(0, 12, 15, 15), grey(0xCC), K)
         g.put(rect(2, 13, 13, 13), G5)
         g.shape(rect(9, 12, 11, 15), GE, K)
