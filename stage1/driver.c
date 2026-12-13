@@ -29,7 +29,7 @@ static USBInterfaceRef gIface;
 static USBPipeRef      gPipe;
 static UInt8           gMode[8];
 static UInt8           gReport[kTpReportMax];
-static volatile UInt32 gRemoving, gStage, gInFlight, gToken, gDepth, gStalls;
+static volatile UInt32 gRemoving, gStage, gDepth, gStalls;
 
 static void Step(void);
 
@@ -65,7 +65,6 @@ static void Done(USBPB *pb)
     OSStatus st = pb->usbStatus;
     UInt32 i;
 
-    gInFlight = 0;
     if (gRemoving) return;
 
     switch (gStage) {
@@ -131,11 +130,11 @@ static void Request(UInt8 type, UInt8 request)
 static void Step(void)
 {
     OSStatus err;
-    UInt32 token;
 
+    gBlk.stage = gStage;
+    /* The depth limit stops a stack overflow if completions ever run inside the call. */
     if (gRemoving || gStage == kTpStStopped || gDepth >= kMaxDepth) return;
     gDepth++;
-    gBlk.stage = gStage;
 
     gIo.pb.pbVersion = kUSBCurrentPBVersion;
     gIo.pb.pbLength = sizeof(gIo);
@@ -153,8 +152,6 @@ static void Step(void)
     gIo.pb.usb.cntl.WValue = 0;
     gIo.pb.usb.cntl.WIndex = 0;
 
-    token = ++gToken;
-    gInFlight = token;
     switch (gStage) {
     case kTpStConfigure:
         err = fpConfigureInterface(&gIo.pb);
@@ -180,16 +177,12 @@ static void Step(void)
         break;
     }
 
-    if (err != kUSBPending && gInFlight == token) {     /* the completion has not run */
-        if (err == noErr) {
-            gIo.pb.usbStatus = noErr;
-            Done(&gIo.pb);
-        } else {
-            gInFlight = 0;
-            Fail(err);
-            gStage = kTpStStopped;
-            gBlk.stage = kTpStStopped;
-        }
+    /* As in Apple's samples: noErr and kUSBPending both mean the completion will run. Never submit
+     * the block a second time on a guess. Anything else: no completion is coming. */
+    if (err != noErr && err != kUSBPending) {
+        Fail(err);
+        gStage = kTpStStopped;
+        gBlk.stage = kTpStStopped;
     }
     gDepth--;
 }
@@ -229,8 +222,11 @@ static OSStatus InitDevice(USBDeviceRef device, USBDeviceDescriptorPtr desc, UIn
 static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
                               USBDeviceDescriptorPtr dev, USBInterfaceRef ref)
 {
-#pragma unused(iface, dev)
+#pragma unused(dev)
     OSStatus err;
+    /* The internal keyboard is another interface of this same USB device: take the mouse one only,
+     * and let the system's own driver have anything else. */
+    if (iface == nil || iface->interfaceClass != 3 || iface->interfaceProtocol != 2) return paramErr;
     if (gIface != 0) return noErr;
 
     gBlk.magic = kTpMagic;
@@ -269,7 +265,7 @@ USBDriverDescription TheUSBDriverDescription = {
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
     { "\pTrackpad Driver", 3, 0, { 0, 1, developStage, 1 } },
-    kUSBDoNotMatchGenericDevice | kUSBInterfaceMatchOnly
+    kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 
 USBClassDriverPluginDispatchTable TheClassDriverPluginDispatchTable = {

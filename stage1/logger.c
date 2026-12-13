@@ -10,6 +10,7 @@
 #include <Gestalt.h>
 #include <Files.h>
 #include <Folders.h>
+#include <Script.h>
 #include "tp_shared.h"
 
 static const char *kSteps[kTpPhases] = {
