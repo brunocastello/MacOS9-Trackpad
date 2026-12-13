@@ -45,6 +45,8 @@ jobs:
               tc68=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake
               cmake -S scroll -B /tmp/build68 -DCMAKE_TOOLCHAIN_FILE="$tc68"
               cmake --build /tmp/build68
+              # the patched routines must keep their calling convention: show the one written in C
+              /Retro68-build/toolchain/bin/m68k-apple-macos-objdump -d /tmp/build68/ScrollHook.flt.gdb | grep -A45 "<TPTrack>:" || true
               cp /tmp/build68/TrackpadScroll.bin out/
             '
           ls -l out

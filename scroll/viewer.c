@@ -30,11 +30,19 @@ static void Num(long v)
 }
 static void Field(const char *name, long v) { Put(name); Num(v); }
 
-static void Counts(void)
+static void Totals(void)
 {
-    Field("driver ", gB->driver); Field("   events ", gB->events); Field("   clicks ", gB->clicks);
-    Field("   handled ", gB->handled); Field("   missed ", gB->missed); Field("   no bar ", gB->noBar);
-    Field("   lines ", gB->lines); Field("   value ", gB->value);
+    Field("method ", gB->method); Field("   driver ", gB->driver); Field("   events ", gB->events);
+    Field("   TrackControl ", gB->tracks); Field("   other ", gB->otherTracks); Field("   learned ", gB->learned);
+    Field("   value ", gB->value);
+}
+
+static void Counts(int m)
+{
+    const ScCounts *c = &gB->by[m];
+    Field("method ", m); Field(":  clicks ", c->clicks); Field("  delivered ", c->delivered);
+    Field("  handled ", c->handled); Field("  missed ", c->missed); Field("  lines ", c->lines);
+    Field("  no bar ", c->noBar); Field("  no procedure ", c->noAction);
 }
 
 static void Show(short *y) { *y += 13; MoveTo(10, *y); DrawText(gLine, 0, gLen); gLen = 0; }
@@ -48,9 +56,12 @@ static void Draw(WindowPtr w)
     gLen = 0;
     Put(gB ? "Two-finger scrolling is ON until restart. You may quit." : gMsg); Show(&y);
     if (!gB) return;
-    Put("S = save to the desktop    Q = quit"); Show(&y);
+    Put("Ways to scroll: 1, 2, 3 (try each)    S = save to the desktop    Q = quit"); Show(&y);
+    Put("3 first needs one ordinary click on a scroll arrow in that window."); Show(&y);
+    Field("NOW USING METHOD ", gB->method); Show(&y);
     Put(gMsg); Show(&y);
-    Counts(); Show(&y);
+    { int m; for (m = 1; m < kScMethods; m++) { Counts(m); Show(&y); } }
+    Totals(); Show(&y);
 }
 
 static OSErr EndLine(short ref)
@@ -77,7 +88,8 @@ static OSErr Save(void)
     if (err == noErr) err = FSpOpenDF(&spec, fsWrPerm, &ref);
     if (err != noErr) return err;
     gLen = 0;
-    Counts(); err = EndLine(ref);
+    Totals(); err = EndLine(ref);
+    { int m; for (m = 1; m < kScMethods && err == noErr; m++) { Counts(m); err = EndLine(ref); } }
     gLen = 0;
     (void)FSClose(ref);
     (void)FlushVol(NULL, vRef);
@@ -122,7 +134,7 @@ int main(void)
     Find();
     if (!gB) Load();
 
-    SetRect(&r, 20, 44, 560, 130);
+    SetRect(&r, 20, 44, 620, 180);
     w = NewWindow(NULL, &r, "\pTrackpad Scroll", true, noGrowDocProc, (WindowPtr)-1L, true, 0);
 
     while (!done) {
@@ -134,6 +146,7 @@ int main(void)
             } else if (e.what == keyDown) {
                 char c = e.message & charCodeMask;
                 if (c == 'q' || c == 'Q') done = true;
+                else if (gB && c >= '1' && c <= '3') { gB->method = c - '0'; Draw(w); }
                 else if (gB && (c == 's' || c == 'S')) {
                     gMsg = Save() == noErr ? "Saved: Scroll Log, on the desktop." : "Could not write the file.";
                     Draw(w);

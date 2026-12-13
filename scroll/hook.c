@@ -21,6 +21,8 @@
 
 #define kGNEFilterAddr ((volatile unsigned long *)0x29A)
 #define kTrackControl  0xA968
+#define kStillDown     0xA973
+#define kApps          8
 #define kUpPart        20
 #define kDownPart      21
 #define kMaxLines      8
@@ -37,6 +39,13 @@ static ControlHandle  gFake;            /* the bar whose made-up click is on its
 static short          gFakePart;
 static long           gFakeLines;
 static ProcessSerialNumber gFakeApp;
+static Point          gFakeLocal, gFakeGlobal;
+static unsigned long  gFakeMethod;
+unsigned long         gOldStill;
+long                  gStillCount;      /* StillDown answers "yes" this many more times */
+static struct { ProcessSerialNumber app; void *action; } gKnown[kApps];  /* each program's scrolling procedure */
+static int            gKnownNext;
+void TPStillDown(void);
 
 void TPGNEEntry(void);
 long TPLook(EventRecord *ev);
@@ -60,23 +69,67 @@ __asm__(
 "   beq.s   2f\n"
 "   move.l  gOldGNE, -(%sp)\n"
 "2: rts\n"
+/* An application may ask whether the button is still down before it tracks a click. */
+"   .globl TPStillDown\n"
+"TPStillDown:\n"
+"   tst.l   gStillCount\n"
+"   ble.s   3f\n"
+"   subq.l  #1, gStillCount\n"
+"   move.b  #1, 4(%sp)\n"
+"   rts\n"
+"3: move.l  gOldStill, -(%sp)\n"
+"   rts\n"
 );
+
+static void Scroll(ControlHandle c, short part, long n, void *action, unsigned long method)
+{
+    ActionProc proc;
+    if (action == (void *)-1L) action = (void *)(*c)->contrlAction;
+    if (!action || action == (void *)-1L) return;
+    proc = (ActionProc)action;
+    while (n-- > 0) { proc(c, part); gSc.by[method].lines++; }
+    gSc.value = (*c)->contrlValue;
+}
+
+static void *Known(const ProcessSerialNumber *app)
+{
+    int i;
+    for (i = 0; i < kApps; i++)
+        if (gKnown[i].action && gKnown[i].app.highLongOfPSN == app->highLongOfPSN &&
+            gKnown[i].app.lowLongOfPSN == app->lowLongOfPSN) return gKnown[i].action;
+    return 0;
+}
+
+/* A real click on an arrow shows which procedure that application scrolls with. */
+static void Learn(ControlHandle c, Point start, void *action)
+{
+    ProcessSerialNumber me;
+    short part;
+    if (!action || action == (void *)-1L) return;
+    part = TestControl(c, start);
+    if (part != kUpPart && part != kDownPart) return;
+    if (GetCurrentProcess(&me) != noErr || Known(&me)) return;
+    gKnown[gKnownNext].app = me;
+    gKnown[gKnownNext].action = action;
+    gKnownNext = (gKnownNext + 1) % kApps;
+    gSc.learned++;
+}
 
 static pascal short TPTrack(ControlHandle c, Point start, void *action)
 {
-    if (gFake && c == gFake) {
-        long n = gFakeLines;
-        short part = gFakePart;
-        ActionProc proc;
-        gFake = 0;
-        gSc.handled++;
-        if (action == (void *)-1L) action = (void *)(*c)->contrlAction;
-        proc = (ActionProc)action;
-        if (action && action != (void *)-1L)
-            while (n-- > 0) { proc(c, part); gSc.lines++; }
-        gSc.value = (*c)->contrlValue;
-        return part;
+    gSc.tracks++;
+    if (gFake) {
+        if (c == gFake || (start.h == gFakeLocal.h && start.v == gFakeLocal.v)) {
+            short part = gFakePart;
+            gFake = 0;
+            gStillCount = 0;
+            gSc.by[gFakeMethod].handled++;
+            Scroll(c, part, gFakeLines, action, gFakeMethod);
+            return part;
+        }
+        gSc.otherTracks++;
     }
+    Learn(c, start, action);
     return ((TrackProc)gOldTrack)(c, start, action);
 }
 
@@ -114,19 +167,29 @@ long TPLook(EventRecord *ev)
     WindowPeek w;
     ControlHandle bar;
     GrafPtr old;
-    Point where;
+    Point where, local;
     short part;
     long pending, value;
+    unsigned long method = gSc.method;
+    void *action;
 
     gSc.events++;
     /* A program's patches are its own, so each application is patched from inside it. Only over the
      * original routine: the patch goes on to one saved address. */
     if ((unsigned long)NGetTrapAddress(kTrackControl, ToolTrap) == gOldTrack)
         NSetTrapAddress((UniversalProcPtr)&TPTrack, kTrackControl, ToolTrap);
+    if ((unsigned long)NGetTrapAddress(kStillDown, ToolTrap) == gOldStill)
+        NSetTrapAddress((UniversalProcPtr)&TPStillDown, kStillDown, ToolTrap);
 
+    if (gFake && ev->what == mouseDown && ev->where.h == gFakeGlobal.h && ev->where.v == gFakeGlobal.v)
+        gSc.by[gFakeMethod].delivered++;
     if (ev->what != nullEvent) return 0;
     if (GetCurrentProcess(&me) != noErr) return 0;
-    if (gFake && SameProcess(&me, &gFakeApp, &same) == noErr && same) { gFake = 0; gSc.missed++; }
+    if (gFake && SameProcess(&me, &gFakeApp, &same) == noErr && same) {
+        gFake = 0;
+        gStillCount = 0;
+        gSc.by[gFakeMethod].missed++;
+    }
 
     if (!gDrv) {
         if (Gestalt(kTpScrollSelector, &value) != noErr || ((TpScrollBlock *)value)->magic != kTpScrollMagic)
@@ -149,10 +212,19 @@ long TPLook(EventRecord *ev)
     w = (WindowPeek)FrontWindow();
     if (!w || ((unsigned long)w & 1)) return 0;
     bar = VerticalBar(w);
-    if (!bar || !ArrowPoint(bar, part, &where)) { gSc.noBar++; return 0; }
+    if (!bar) { gSc.by[method].noBar++; return 0; }
+
+    if (method == kScDirect) {                          /* no click at all: run its procedure */
+        action = Known(&me);
+        if (!action) { gSc.by[method].noAction++; return 0; }
+        Scroll(bar, part, pending, action, method);
+        return 0;
+    }
 
     GetPort(&old);
     SetPort((GrafPtr)w);
+    if (!ArrowPoint(bar, part, &where)) { SetPort(old); gSc.by[method].noBar++; return 0; }
+    local = where;
     LocalToGlobal(&where);
     SetPort(old);
 
@@ -160,8 +232,19 @@ long TPLook(EventRecord *ev)
     gFakePart = part;
     gFakeLines = pending;
     gFakeApp = me;
-    gSc.clicks++;
-    ev->what = mouseDown;
+    gFakeMethod = method;
+    gFakeLocal = local;
+    gFakeGlobal = where;
+    gStillCount = 3;
+    gSc.by[method].clicks++;
+
+    if (method == kScPost) {                            /* real events in the queue, moved to the arrow */
+        EvQElPtr q;
+        if (PPostEvent(mouseDown, 0, &q) == noErr) { q->evtQWhere = where; q->evtQModifiers = 0; }
+        if (PPostEvent(mouseUp, 0, &q) == noErr) { q->evtQWhere = where; q->evtQModifiers = btnState; }
+        return 0;
+    }
+    ev->what = mouseDown;                               /* this null event becomes the click */
     ev->where = where;
     ev->when = TickCount();
     ev->message = 0;
@@ -181,6 +264,8 @@ void _start(void)
     if (Gestalt(kScSelector, &old) == noErr) return;
 
     gSc.magic = kScMagic;
+    gSc.method = kScPost;
+    gOldStill = (unsigned long)NGetTrapAddress(kStillDown, ToolTrap);
     gOldTrack = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
     if (NewGestaltValue(kScSelector, (long)&gSc) != noErr) return;
     gOldGNE = *kGNEFilterAddr;
