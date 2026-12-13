@@ -103,7 +103,7 @@ void TPLook(void)
     w = (WindowPeek)FrontWindow();
     if (!w || ((unsigned long)w & 1)) return;
     a->windows++;
-    for (c = w->controlList, n = 0; c && *c && n < 64; c = (*c)->nextControl, n++) {
+    for (c = (ControlHandle)w->controlList, n = 0; c && *c && n < 64; c = (*c)->nextControl, n++) {
         const Rect *r = &(*c)->contrlRect;
         short wide = r->right - r->left, high = r->bottom - r->top;
         controls++;
