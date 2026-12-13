@@ -204,8 +204,6 @@ void _start(void)
     RETRO68_RELOCATE();
     Retro68CallConstructors();
 
-    /* The globals must be in the system heap, where the code is. */
-    if ((Ptr)&gSc >= (Ptr)ApplicationZone()) return;
     if (Gestalt(kScSelector, &old) == noErr) return;
 
     gSc.magic = kScMagic;

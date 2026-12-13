@@ -5,7 +5,7 @@
 #define kTpSelector   'TPdb'
 #define kTpScrollSelector 'TPsl'        /* a TpScrollBlock, for the 68K scrolling code */
 #define kTpScrollMagic    0x54505331UL  /* 'TPS1' */
-#define kTpMagic      0x54504234UL      /* 'TPB4' */
+#define kTpMagic      0x54504235UL      /* 'TPB5' */
 #define kTpReportMax  96
 #define kTpPhases     6
 #define kTpQuota      300               /* records kept per capture step */
@@ -54,6 +54,7 @@ typedef struct {
     volatile UInt32 tapOff;             /* set by the app */
     volatile UInt32 taps, rightClicks;
     volatile UInt32 inits, sleeps, wakes, restarts, shortReports;
+    volatile UInt32 scrollState;        /* how far setting up the scrolling code got */
 } TpBlock;
 
 #endif

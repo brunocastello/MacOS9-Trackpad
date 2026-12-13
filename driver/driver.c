@@ -23,6 +23,7 @@ static const unsigned char kHook[] = {
 #include "hook_blob.inc"
 };
 #define kGNEFilter   ((volatile UInt32 *)0x29A)
+#define kApplZone    ((volatile UInt32 *)0x2AA)
 #define kHookDelay   1800              /* ticks (30 s) after loading before the filter may go in */
 
 #define kVendorApple     0x05AC
@@ -115,14 +116,25 @@ static void LoadScrolling(void)
 {
     Ptr code;
     long value;
+    UInt32 appZone;
     if (gLoadTick) return;
     gLoadTick = TickCount();
+    gBlk.scrollState = 1;
     code = NewPtrSys(sizeof(kHook));
     if (!code) return;
+    gBlk.scrollState = 2;
     BlockMove(kHook, code, sizeof(kHook));              /* BlockMove, so the caches are flushed */
+    /* The code puts its globals in the application heap if it lies above that heap's start, and while the
+     * system is starting up the comparison means nothing. With no application zone it takes the system
+     * heap. */
+    appZone = *kApplZone;
+    *kApplZone = 0;
     (void)CallUniversalProc((UniversalProcPtr)code, 0); /* 68K code, no arguments, no result */
+    *kApplZone = appZone;
+    gBlk.scrollState = 3;
     if (Gestalt(kScSelector, &value) == noErr && ((ScBlock *)value)->magic == kScMagic)
         gHook = (ScBlock *)value;
+    if (gHook) gBlk.scrollState = 4;
 }
 
 /* At interrupt level, on the first two-finger scroll: two stores put the event filter in place. */
@@ -132,6 +144,7 @@ static void StartScrolling(void)
     *(volatile UInt32 *)gHook->oldSlot = *kGNEFilter;
     *kGNEFilter = gHook->entry;
     gHooked = 1;
+    gBlk.scrollState = 5;
 }
 
 static void Pointer(void)
@@ -421,7 +434,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 1, 0, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 1, 0, developStage, 2 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 

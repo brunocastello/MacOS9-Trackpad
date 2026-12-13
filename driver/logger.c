@@ -76,11 +76,11 @@ static void ScrollLine(void)
     long value = 0;
     const ScBlock *s;
     if (Gestalt(kScSelector, &value) != noErr || ((const ScBlock *)value)->magic != kScMagic) {
-        Put("scrolling: not loaded");
+        Put("scrolling: not loaded, state "); PutNum(gB->scrollState);
         return;
     }
     s = (const ScBlock *)value;
-    Put("scroll: events "); PutNum(s->events); Put("  clicks "); PutNum(s->clicks);
+    Put("scroll state "); PutNum(gB->scrollState); Put("  events "); PutNum(s->events); Put("  clicks "); PutNum(s->clicks);
     Put("  handled "); PutNum(s->handled); Put("  missed "); PutNum(s->missed);
     Put("  lines "); PutNum(s->lines); Put("  outside "); PutNum(s->outside);
     Put("  no bar "); PutNum(s->noBar);
