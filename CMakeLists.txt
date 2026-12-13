@@ -26,5 +26,4 @@ add_custom_command(OUTPUT "Trackpad Driver.bin"
 add_custom_target(TrackpadDriver ALL DEPENDS "Trackpad Driver.bin")
 
 add_application(TrackpadLog stage1/logger.c TYPE "APPL" CREATOR "TPlg")
-add_application(ScrollProbe scroll/viewer.c TYPE "APPL" CREATOR "TPsv")
 target_link_libraries(TrackpadLog /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o)

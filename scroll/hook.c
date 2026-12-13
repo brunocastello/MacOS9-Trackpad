@@ -1,11 +1,12 @@
-/* Trackpad Scroll, step 1: a probe. It watches how applications use their scroll bars and changes
- * nothing. Hold the mouse button while starting up, or Shift, to keep it from loading.
+/* The scroll probe's hooks: a code resource that Scroll Probe loads into the system heap after the
+ * system is up, never at boot. It watches how applications use their scroll bars and changes nothing.
+ * It stays until restart.
  * Written with the help of Claude (Anthropic). */
 #include <MacTypes.h>
 #include <MacMemory.h>
-#include <Resources.h>
 #include <Events.h>
 #include <Gestalt.h>
+#include <Memory.h>
 #include <LowMem.h>
 #include <MacWindows.h>
 #include <Controls.h>
@@ -78,6 +79,7 @@ void TPLook(void)
     unsigned long controls = 0, bars = 0;
     int n;
 
+    if (gSc.stage == 0) return;
     gSc.events++;
     if (cur[0] == 0 || cur[0] > 31) return;
     a = AppEntry(cur);
@@ -100,6 +102,18 @@ void TPLook(void)
         gSeenOther = gSc.otherCalls;
     }
 
+    if (gSc.stage >= 3) {
+        /* A program's patches are its own, so each application is patched from inside it. Only over
+         * the original routine: the patch jumps to one saved address. */
+        unsigned long t = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
+        unsigned long d = (unsigned long)NGetTrapAddress(kControlDispatch, ToolTrap);
+        if (t == gOldTrack) NSetTrapAddress((UniversalProcPtr)&TPTrackPatch, kTrackControl, ToolTrap);
+        if (d == gOldDispatch) NSetTrapAddress((UniversalProcPtr)&TPDispatchPatch, kControlDispatch, ToolTrap);
+        a->patch = ((t == gOldTrack || t == (unsigned long)&TPTrackPatch) &&
+                    (d == gOldDispatch || d == (unsigned long)&TPDispatchPatch)) ? 1 : 2;
+    }
+
+    if (gSc.stage < 2) return;
     w = (WindowPeek)FrontWindow();
     if (!w || ((unsigned long)w & 1)) return;
     a->windows++;
@@ -126,23 +140,19 @@ void TPLook(void)
 
 void _start(void)
 {
-    Handle self;
+    long old;
 
     RETRO68_RELOCATE();
-    if (Button()) return;                       /* escape hatch */
     Retro68CallConstructors();
 
-    self = Get1Resource('INIT', 128);           /* stay in memory (the resource is sysheap, locked) */
-    if (!self) return;
-    DetachResource(self);
+    /* The globals must be in the system heap too, or quitting the program would free them. */
+    if ((Ptr)&gSc >= (Ptr)ApplicationZone()) return;
+    if (Gestalt(kScSelector, &old) == noErr) return;
 
     gSc.magic = kScMagic;
-    if (NewGestaltValue(kScSelector, (long)&gSc) != noErr) return;
-
     gOldTrack = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
-    NSetTrapAddress((UniversalProcPtr)&TPTrackPatch, kTrackControl, ToolTrap);
     gOldDispatch = (unsigned long)NGetTrapAddress(kControlDispatch, ToolTrap);
-    NSetTrapAddress((UniversalProcPtr)&TPDispatchPatch, kControlDispatch, ToolTrap);
+    if (NewGestaltValue(kScSelector, (long)&gSc) != noErr) return;
     gOldGNE = *kGNEFilterAddr;
     *kGNEFilterAddr = (unsigned long)&TPGNEEntry;
 }
