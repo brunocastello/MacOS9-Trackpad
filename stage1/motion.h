@@ -27,6 +27,7 @@ typedef struct {
     long qx[TPM_DELAY], qy[TPM_DELAY];
     int qi;
     int tapFrames, tapBad, click;       /* click > 0: a tap is holding the button down */
+    int tapFingers, clickRight;         /* two-finger taps are the secondary click */
     long tapX, tapY;
 } TpMotion;
 
@@ -96,18 +97,24 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
     m->touching = peakX >= need && peakY >= need;
     m->fingers = m->touching ? (fx > fy ? fx : fy) : 0;
 
-    /* Tap to click: one finger, briefly, without wandering and without the real button. */
+    /* Tap to click: briefly, without wandering and without the real button. Fingers rarely land or lift
+     * together, so wandering is only judged while all of them are down. */
     if (m->click > 0) m->click--;
     if (m->touching) {
-        if (!was) { m->tapFrames = 0; m->tapBad = 0; }
+        if (!was) { m->tapFrames = 0; m->tapBad = 0; m->tapFingers = 0; }
         if (m->tapFrames <= TPM_TAPMAX) m->tapFrames++;
-        if (m->fingers != 1 || (d[80] & 1)) m->tapBad = 1;
-        if (m->tapFrames <= 2) { m->tapX = x; m->tapY = y; }
+        if (m->fingers > 2 || (d[80] & 1)) m->tapBad = 1;
+        if (m->fingers > m->tapFingers) { m->tapFingers = m->fingers; m->tapX = x; m->tapY = y; }
+        else if (m->tapFrames <= 2) { m->tapX = x; m->tapY = y; }
+        else if (m->fingers < m->tapFingers) { }
         else if (x - m->tapX > TPM_TAPMOVE * TPM_SUB || m->tapX - x > TPM_TAPMOVE * TPM_SUB ||
                  y - m->tapY > TPM_TAPMOVE * TPM_SUB || m->tapY - y > TPM_TAPMOVE * TPM_SUB)
             m->tapBad = 1;
     } else if (was && !m->tapBad && m->tapFrames >= 2 && m->tapFrames <= TPM_TAPMAX)
+    {
         m->click = TPM_CLICK;
+        m->clickRight = m->tapFingers == 2;
+    }
     if (m->fingers != 1) {                                  /* nothing, or two: hold still */
         m->have = 0;
         return;

@@ -3,7 +3,7 @@
 #define TP_SHARED_H
 
 #define kTpSelector   'TPdb'
-#define kTpMagic      0x54504233UL      /* 'TPB3' */
+#define kTpMagic      0x54504234UL      /* 'TPB4' */
 #define kTpReportMax  96
 #define kTpPhases     6
 #define kTpQuota      300               /* records kept per capture step */
@@ -44,7 +44,7 @@ typedef struct {
     volatile UInt32 fingers;
     volatile SInt32 cursorErr;
     volatile UInt32 tapOff;             /* set by the app */
-    volatile UInt32 taps;
+    volatile UInt32 taps, rightClicks;
     volatile UInt32 inits, sleeps, wakes, restarts, shortReports;
 } TpBlock;
 

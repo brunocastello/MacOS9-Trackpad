@@ -95,7 +95,8 @@ static void Draw(WindowPtr w)
     if (!gB->cursor) { Put("   NO CURSOR DEVICE, error "); PutNum(gB->cursorErr); }
     Show(&y);
     Put("1 to 5 = speed (1 slow, 5 fast, 3 normal)    X / Y = invert that axis"); Show(&y);
-    Put("T = tap to click: "); Put(gB->tapOff ? "OFF" : "ON"); Put("   taps "); PutNum(gB->taps); Show(&y);
+    Put("T = tap to click: "); Put(gB->tapOff ? "OFF" : "ON"); Put("   taps "); PutNum(gB->taps);
+    Put("   right clicks "); PutNum(gB->rightClicks); Show(&y);
     PowerLine(); Show(&y);
     y += 16;
     if (gStep < kTpPhases) {

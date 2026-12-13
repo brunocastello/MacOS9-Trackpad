@@ -37,6 +37,7 @@ static TpMotion        gMotion;
 static CursorDevicePtr gCursor;
 static UInt8           gButton;
 static UInt32          gClicking;
+static UInt8           gControl;       /* we are holding Control down for a secondary click */
 
 static void Step(void);
 
@@ -66,12 +67,32 @@ static void Record(UInt32 len)
     }
 }
 
-static void PressButton(UInt8 down)
+/* Mac OS 9 has no second button: its secondary click is Control-click. Events take their modifiers from
+ * the low-memory KeyMap, so Control (key code 0x3B) is set there for as long as the button is down. */
+static void ControlKey(UInt8 down)
+{
+    volatile UInt8 *map = (volatile UInt8 *)0x174;
+    if (down) {
+        if (map[7] & 0x08) return;              /* already held on the keyboard: leave it to the user */
+        map[7] |= 0x08;
+        gControl = 1;
+    } else if (gControl) {
+        map[7] &= (UInt8)~0x08;
+        gControl = 0;
+    }
+}
+
+static void PressButton(UInt8 down, UInt8 secondary)
 {
     if (!gCursor || down == gButton) return;
     gButton = down;
-    if (down) (void)CursorDeviceButtonDown(gCursor);
-    else (void)CursorDeviceButtonUp(gCursor);
+    if (down) {
+        if (secondary) { ControlKey(1); gBlk.rightClicks++; }
+        (void)CursorDeviceButtonDown(gCursor);
+    } else {
+        (void)CursorDeviceButtonUp(gCursor);
+        ControlKey(0);
+    }
 }
 
 static void Pointer(void)
@@ -87,7 +108,9 @@ static void Pointer(void)
         UInt32 tap = (gMotion.click > 0 && !gBlk.tapOff);
         if (tap && !gClicking) gBlk.taps++;
         gClicking = tap;
-        PressButton((UInt8)((gReport[kTpReportLen - 1] & 1) | tap));
+        /* Secondary: a two-finger tap, or the button pressed with two fingers on the pad. */
+        PressButton((UInt8)((gReport[kTpReportLen - 1] & 1) | tap),
+                    (UInt8)(tap ? gMotion.clickRight : gMotion.fingers == 2));
     }
 }
 
@@ -98,7 +121,7 @@ static void Restart(void)
     gMotion.have = 0;
     gMotion.click = 0;
     gBlk.restarts++;
-    PressButton(0);
+    PressButton(0, 0);
     gStage = kTpStReadMode;
 }
 
@@ -272,7 +295,7 @@ static void MakeCursor(void)
 static void DropCursor(void)
 {
     if (!gCursor) return;
-    PressButton(0);
+    PressButton(0, 0);
     gBlk.cursor = nil;
     (void)CursorDeviceDisposeDevice(gCursor);
     gCursor = nil;
@@ -349,7 +372,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 0, 3, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 0, 4, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 
