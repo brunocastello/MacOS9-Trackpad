@@ -11,7 +11,7 @@ add_library(TrackpadDriverLib SHARED stage1/driver.c)
 set_target_properties(TrackpadDriverLib PROPERTIES
     LINK_FLAGS "-Wl,-bE:${CMAKE_CURRENT_SOURCE_DIR}/stage1/driver.exp"
     LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/stage1/driver.exp")
-target_link_libraries(TrackpadDriverLib InterfaceLib)
+target_link_libraries(TrackpadDriverLib /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o InterfaceLib)
 add_custom_command(OUTPUT TrackpadDriver.pef
     COMMAND ${MAKE_PEF} libTrackpadDriverLib.so -o TrackpadDriver.pef
     DEPENDS TrackpadDriverLib)
@@ -25,3 +25,4 @@ add_custom_command(OUTPUT TrackpadDriver.ndrv.bin
 add_custom_target(TrackpadDriver ALL DEPENDS TrackpadDriver.ndrv.bin)
 
 add_application(TrackpadLog stage1/logger.c TYPE "APPL" CREATOR "TPlg")
+target_link_libraries(TrackpadLog /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o)

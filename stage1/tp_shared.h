@@ -3,11 +3,13 @@
 #define TP_SHARED_H
 
 #define kTpSelector   'TPdb'
-#define kTpMagic      0x54504231UL      /* 'TPB1' */
+#define kTpMagic      0x54504232UL      /* 'TPB2' */
 #define kTpReportMax  96
 #define kTpPhases     6
 #define kTpQuota      300               /* records kept per capture step */
 #define kTpRecMax     (kTpPhases * kTpQuota)
+#define kTpDefaultDpi 200
+#define kTpReportLen  81
 
 enum { kTpStLoaded = 0, kTpStConfigure, kTpStReadMode, kTpStWriteMode, kTpStVerifyMode,
        kTpStFindPipe, kTpStRead, kTpStStopped };
@@ -36,6 +38,11 @@ typedef struct {
     UInt32          ifaceNum;
     volatile UInt8  last[kTpReportMax];
     TpRecord        rec[kTpRecMax];
+    void * volatile cursor;             /* the driver's CursorDevicePtr */
+    volatile UInt32 dpi;                /* what the app last set on it */
+    volatile UInt32 flipX, flipY;       /* set by the app */
+    volatile UInt32 fingers;
+    volatile SInt32 cursorErr;
 } TpBlock;
 
 #endif

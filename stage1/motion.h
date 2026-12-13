@@ -1,0 +1,127 @@
+/* Turns one raw trackpad report into relative pointer counts. Plain C with no Mac headers, so the same
+ * code can be run on the host against a recorded log. Integer only: it runs at interrupt level.
+ *
+ * Report layout for this sensor ("geyser 1") from Linux drivers/input/mouse/appletouch.c: 16 X and 16 Y
+ * sensor slots (this pad uses 16 by 9), button in bit 0 of the last byte. */
+#ifndef TP_MOTION_H
+#define TP_MOTION_H
+
+#define TPM_N        16
+#define TPM_NOISE    3          /* subtracted from every sensor; recorded idle noise is 1 */
+#define TPM_TOUCH    10         /* peak that starts a touch */
+#define TPM_HOLD     7          /* peak that keeps it */
+#define TPM_FINGER   8          /* a run of sensors at or above this is one finger */
+#define TPM_PITCH    64         /* position units between two sensors, both axes */
+#define TPM_SUB      16         /* fixed point: sixteenths of a unit */
+#define TPM_DEAD     (2 * TPM_SUB)  /* jitter band around a resting finger */
+#define TPM_DELAY    3          /* reports held back, so the lift-off jerk is never sent */
+#define TPM_SETTLE   4          /* reports ignored while a finger lands */
+
+typedef struct {
+    int started, frame, touching, have, age, fingers;
+    unsigned char base[2 * TPM_N];
+    long filtX, filtY, anchorX, anchorY, lastX, lastY, remX, remY;
+    long qx[TPM_DELAY], qy[TPM_DELAY];
+    int qi;
+} TpMotion;
+
+static void TpAxes(const unsigned char *d, unsigned char *v)
+{
+    int i;
+    for (i = 0; i < 8; i++) {
+        v[i] = d[5 * i + 2];
+        v[i + 8] = d[5 * i + 4];
+        v[TPM_N + i] = d[5 * i + 1];
+        v[TPM_N + i + 8] = d[5 * i + 3];
+    }
+}
+
+/* Weighted position (in TPM_SUB units), peak and number of separate fingers on one axis. */
+static long TpAxis(const int *delta, int *peak, int *fingers)
+{
+    long sum = 0, weighted = 0;
+    int i, in = 0;
+    *peak = 0;
+    *fingers = 0;
+    for (i = 0; i < TPM_N; i++) {
+        int v = delta[i];
+        if (v > *peak) *peak = v;
+        if (v >= TPM_FINGER) { if (!in) (*fingers)++; in = 1; } else in = 0;
+        if (v > TPM_NOISE) {
+            sum += v - TPM_NOISE;
+            weighted += (long)(v - TPM_NOISE) * i;
+        }
+    }
+    return sum ? weighted * (TPM_PITCH * TPM_SUB) / sum : 0;
+}
+
+static long TpFollow(long anchor, long pos)
+{
+    if (pos > anchor + TPM_DEAD) return pos - TPM_DEAD;
+    if (pos < anchor - TPM_DEAD) return pos + TPM_DEAD;
+    return anchor;
+}
+
+/* d is one 81 byte report. Sets *dx and *dy, in position units, for the pointer. */
+static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
+{
+    unsigned char v[2 * TPM_N];
+    int delta[2 * TPM_N];
+    int i, peakX, peakY, fx, fy, need;
+    long x, y, outX = 0, outY = 0;
+
+    *dx = *dy = 0;
+    TpAxes(d, v);
+    if (!m->started) {
+        m->started = 1;
+        for (i = 0; i < 2 * TPM_N; i++) m->base[i] = v[i];
+    }
+    m->frame++;
+    for (i = 0; i < 2 * TPM_N; i++) {
+        int diff = (signed char)(v[i] - m->base[i]);        /* readings wrap around */
+        if (diff < 0) { m->base[i] = v[i]; diff = 0; }
+        else if (diff > 0 && !m->touching && (m->frame & 15) == 0) m->base[i]++;  /* slow drift */
+        delta[i] = diff;
+    }
+    x = TpAxis(delta, &peakX, &fx);
+    y = TpAxis(delta + TPM_N, &peakY, &fy);
+
+    need = m->touching ? TPM_HOLD : TPM_TOUCH;
+    m->touching = peakX >= need && peakY >= need;
+    m->fingers = m->touching ? (fx > fy ? fx : fy) : 0;
+    if (m->fingers != 1) {                                  /* nothing, or two: hold still */
+        m->have = 0;
+        return;
+    }
+    if (!m->have) {
+        m->have = 1;
+        m->age = 0;
+        m->qi = 0;
+        m->filtX = m->anchorX = m->lastX = x;
+        m->filtY = m->anchorY = m->lastY = y;
+        for (i = 0; i < TPM_DELAY; i++) m->qx[i] = m->qy[i] = 0;
+        return;
+    }
+    m->age++;
+    m->filtX = (3 * m->filtX + x) / 4;
+    m->filtY = (3 * m->filtY + y) / 4;
+    m->anchorX = TpFollow(m->anchorX, m->filtX);
+    m->anchorY = TpFollow(m->anchorY, m->filtY);
+
+    outX = m->qx[m->qi];
+    outY = m->qy[m->qi];
+    m->qx[m->qi] = m->age > TPM_SETTLE ? m->anchorX - m->lastX : 0;
+    m->qy[m->qi] = m->age > TPM_SETTLE ? m->anchorY - m->lastY : 0;
+    m->qi = (m->qi + 1) % TPM_DELAY;
+    m->lastX = m->anchorX;
+    m->lastY = m->anchorY;
+
+    m->remX += outX;
+    m->remY += outY;
+    *dx = (int)(m->remX / TPM_SUB);
+    *dy = (int)(m->remY / TPM_SUB);
+    m->remX -= (long)*dx * TPM_SUB;
+    m->remY -= (long)*dy * TPM_SUB;
+}
+
+#endif

@@ -11,6 +11,7 @@
 #include <Files.h>
 #include <Folders.h>
 #include <Script.h>
+#include <CursorDevices.h>
 #include "tp_shared.h"
 
 static const char *kSteps[kTpPhases] = {
@@ -55,6 +56,14 @@ static void Summary(void)
     Put("   read errors "); PutNum(gB->readErrors);
 }
 
+static const UInt32 kDpi[5] = { 400, 300, 200, 150, 100 };
+
+static void SetSpeed(int i)
+{
+    CursorDevicePtr dev = (CursorDevicePtr)gB->cursor;
+    if (dev && CursorDeviceUnitsPerInch(dev, (Fixed)kDpi[i] << 16) == noErr) gB->dpi = kDpi[i];
+}
+
 static void Draw(WindowPtr w)
 {
     short y = 8;
@@ -75,6 +84,11 @@ static void Draw(WindowPtr w)
     Put("last report, "); PutNum(gB->lastLen); Put(" bytes:"); Show(&y);
     for (i = 0; i < 24; i++) copy[i] = gB->last[i];
     PutHex(copy, 24); Show(&y);
+    y += 16;
+    Put("fingers "); PutNum(gB->fingers); Put("   resolution "); PutNum(gB->dpi); Put(" dpi");
+    if (!gB->cursor) { Put("   NO CURSOR DEVICE, error "); PutNum(gB->cursorErr); }
+    Show(&y);
+    Put("1 to 5 = speed (1 slow, 5 fast, 3 normal)    X / Y = invert that axis"); Show(&y);
     y += 16;
     if (gStep < kTpPhases) {
         Put("Step "); Put(kSteps[gStep]); Show(&y);
@@ -175,6 +189,9 @@ int main(void)
             } else if (e.what == keyDown) {
                 char c = e.message & charCodeMask;
                 if (c == 'q' || c == 'Q') done = true;
+                else if (gB && c >= '1' && c <= '5') SetSpeed(c - '1');
+                else if (gB && (c == 'x' || c == 'X')) gB->flipX = !gB->flipX;
+                else if (gB && (c == 'y' || c == 'Y')) gB->flipY = !gB->flipY;
                 else if (gB && c == ' ' && gStep < kTpPhases) {
                     if (!gRec) { gRec = true; gB->phase = gStep + 1; Say(""); }
                     else { gRec = false; gB->phase = 0; gStep++; }

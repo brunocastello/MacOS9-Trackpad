@@ -1,5 +1,5 @@
-/* Trackpad Driver, stage 1: takes the iBook G4 mid-2005 trackpad (05AC:030B), switches it to raw
- * sensor mode and records what it sends. It does NOT move the pointer.
+/* Trackpad Driver, stage 2: takes the iBook G4 mid-2005 trackpad (05AC:030B), switches it to raw
+ * sensor mode, turns finger position and the button into pointer movement, and records reports for tuning.
  *
  * Protocol facts (mode request, report size) from Linux drivers/input/mouse/appletouch.c. The shape of
  * the Mac OS USB class driver follows Apple's DDK conventions as shown by the MIT-licensed projects
@@ -11,12 +11,15 @@
 #include <Gestalt.h>
 #include <CodeFragments.h>
 #include <USB.h>
+#include <CursorDevices.h>
 #include "tp_shared.h"
+#include "motion.h"
 
 #define kVendorApple     0x05AC
 #define kProductTrackpad 0x030B
 #define kMaxDepth        8
 #define kMaxStalls       20
+#define kMaxReinits      20
 
 typedef OSStatus (*TpUSBCall)(USBPB *pb);
 typedef OSStatus (*TpClearStall)(USBPipeRef ref);
@@ -29,7 +32,10 @@ static USBInterfaceRef gIface;
 static USBPipeRef      gPipe;
 static UInt8           gMode[8];
 static UInt8           gReport[kTpReportMax];
-static volatile UInt32 gRemoving, gStage, gDepth, gStalls;
+static volatile UInt32 gRemoving, gStage, gDepth, gStalls, gReinits;
+static TpMotion        gMotion;
+static CursorDevicePtr gCursor;
+static UInt8           gButton;
 
 static void Step(void);
 
@@ -57,6 +63,35 @@ static void Record(UInt32 len)
         gBlk.recCount++;
         gBlk.perPhase[p]++;
     }
+}
+
+static void Button(UInt8 down)
+{
+    if (!gCursor || down == gButton) return;
+    gButton = down;
+    if (down) (void)CursorDeviceButtonDown(gCursor);
+    else (void)CursorDeviceButtonUp(gCursor);
+}
+
+static void Pointer(void)
+{
+    int dx, dy;
+    TpMotionFrame(&gMotion, gReport, &dx, &dy);
+    gBlk.fingers = gMotion.fingers;
+    if (!gCursor) return;
+    if (gBlk.flipX) dx = -dx;
+    if (gBlk.flipY) dy = -dy;
+    if (dx || dy) (void)CursorDeviceMove(gCursor, dx, dy);
+    Button(gReport[kTpReportLen - 1] & 1);
+}
+
+static void Restart(void)
+{
+    gMotion.started = 0;
+    gMotion.touching = 0;
+    gMotion.have = 0;
+    Button(0);
+    gStage = kTpStReadMode;
 }
 
 /* One completion routine for the whole chain: configure, mode switch, then reads for good. */
@@ -100,6 +135,8 @@ static void Done(USBPB *pb)
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
             Record(n);
+            if (n == kTpReportLen) Pointer();
+            else if (n != 0 && gReinits < kMaxReinits) { gReinits++; Restart(); }  /* back in mouse mode */
         } else {
             gBlk.readErrors++;
             Fail(st);
@@ -172,7 +209,7 @@ static void Step(void)
         break;
     default:
         gIo.pb.usbBuffer = gReport;
-        gIo.pb.usbReqCount = 81;                        /* one raw report on this model */
+        gIo.pb.usbReqCount = kTpReportLen;              /* one raw report on this model */
         err = fpIntRead(&gIo.pb);
         break;
     }
@@ -207,6 +244,28 @@ static OSStatus LoadUSB(void)
     return err;
 }
 
+static void MakeCursor(void)
+{
+    OSErr err;
+    if (gCursor) return;
+    err = CursorDeviceNewDevice(&gCursor);
+    if (err != noErr) { gCursor = nil; gBlk.cursorErr = err; return; }
+    (void)CursorDeviceSetAcceleration(gCursor, 0x00010000);
+    (void)CursorDeviceSetButtons(gCursor, 1);
+    (void)CursorDeviceUnitsPerInch(gCursor, (Fixed)kTpDefaultDpi << 16);
+    gBlk.dpi = kTpDefaultDpi;
+    gBlk.cursor = gCursor;
+}
+
+static void DropCursor(void)
+{
+    if (!gCursor) return;
+    Button(0);
+    gBlk.cursor = nil;
+    (void)CursorDeviceDisposeDevice(gCursor);
+    gCursor = nil;
+}
+
 static OSStatus ValidateHW(USBDeviceRef device, USBDeviceDescriptorPtr desc)
 {
 #pragma unused(device, desc)
@@ -237,6 +296,7 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     err = LoadUSB();
     if (err != noErr) { Fail(err); return err; }
 
+    MakeCursor();
     gIface = ref;
     gRemoving = 0;
     gStage = kTpStConfigure;
@@ -249,6 +309,7 @@ static OSStatus Finalize(USBDeviceRef device, USBDeviceDescriptorPtr desc)
 #pragma unused(device, desc)
     gRemoving = 1;
     gIface = 0;
+    DropCursor();
     return noErr;
 }
 
@@ -256,6 +317,12 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 {
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
+    /* A stopped chain has nothing in flight, so it is safe to start it again after sleep. */
+    if (what == kNotifySystemSleepWakeUp && gIface != 0 && !gRemoving && gStage == kTpStStopped) {
+        gStalls = 0;
+        Restart();
+        Step();
+    }
     return noErr;
 }
 
@@ -264,7 +331,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 0, 1, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 0, 2, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 
