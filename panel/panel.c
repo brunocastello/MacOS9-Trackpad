@@ -231,7 +231,14 @@ static void Animate(void)
     (void)LockPixels(GetGWorldPixMap(gBuffer));
     PaintScene();
     SetGWorld(port, device);
-    CopyBits((BitMap *)*GetGWorldPixMap(gBuffer), &gWindow->portBits, &local, &kPreview, srcCopy, NULL);
+    {   /* CopyBits tints with the port's colours: the theme's grey background must not reach the picture */
+        RGBColor white = { 0xFFFF, 0xFFFF, 0xFFFF }, black = { 0, 0, 0 }, back;
+        GetBackColor(&back);
+        RGBForeColor(&black);
+        RGBBackColor(&white);
+        CopyBits((BitMap *)*GetGWorldPixMap(gBuffer), &gWindow->portBits, &local, &kPreview, srcCopy, NULL);
+        RGBBackColor(&back);
+    }
     UnlockPixels(GetGWorldPixMap(gBuffer));
 }
 
