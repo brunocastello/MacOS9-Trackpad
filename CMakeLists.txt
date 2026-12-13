@@ -18,9 +18,9 @@ if(REZ_INCLUDE_PATH)
 endif()
 add_custom_command(OUTPUT "Trackpad Driver.bin"
     COMMAND ${REZ} ${REZ_FLAGS} ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r
-            ${CMAKE_CURRENT_SOURCE_DIR}/panel/icon.r ${REZ_INCLUDE_FLAG}
+            ${CMAKE_CURRENT_SOURCE_DIR}/driver/icon.r ${REZ_INCLUDE_FLAG}
             -o "Trackpad Driver" --cc "Trackpad Driver.bin" -t "ndrv" -c "usbd" --data TrackpadDriver.pef
-    DEPENDS TrackpadDriver.pef ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r ${CMAKE_CURRENT_SOURCE_DIR}/panel/icon.r
+    DEPENDS TrackpadDriver.pef ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r ${CMAKE_CURRENT_SOURCE_DIR}/driver/icon.r
     VERBATIM)
 add_custom_target(TrackpadDriver ALL DEPENDS "Trackpad Driver.bin")
 
