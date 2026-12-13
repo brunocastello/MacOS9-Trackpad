@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.13)
+project(TrackpadSpeed C)
+set(CMAKE_C_STANDARD 99)
+add_compile_options(-Wno-multichar -Wall)
+add_application(TrackpadSpeed main.c TYPE "APPL" CREATOR "TPsp")
