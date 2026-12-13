@@ -47,6 +47,26 @@ int main(void)
         printf("far apart tap: clicks %d right %d\n", clicks, right);
         if (clicks != 1 || !right) bad++;
     }
+    /* two fingers sliding: down gives positive lines, up negative, resting and tapping none */
+    {
+        int dir, k;
+        for (dir = -1; dir <= 1; dir++) {
+            static TpMotion s; int lines = 0; memset(&s, 0, sizeof s);
+            frame(r, -1, -1, 0); TpMotionFrame(&s, r, &dx, &dy);
+            for (k = 0; k < 200; k++) {
+                int pos = 256 * 4 + dir * (k < 40 ? 0 : (k - 40) * 4);       /* Y sensor, 8.8 fixed */
+                int i0 = pos >> 8, frac = pos & 255;
+                frame(r, -1, -1, 0);
+                r[5 * 1 + 2] = 75; r[5 * 4 + 2] = 75;
+                r[1 + 5 * i0] = 40 + 35 * (256 - frac) / 256; r[1 + 5 * (i0 + 1)] = 40 + 35 * frac / 256;
+                TpMotionFrame(&s, r, &dx, &dy);
+                lines += s.scroll;
+                if (k > 40 && (dx || dy)) bad++;
+            }
+            printf("two fingers, direction %d: lines %d\n", dir, lines);
+            if ((dir == 0 && lines != 0) || (dir > 0 && lines < 4) || (dir < 0 && lines > -4)) bad++;
+        }
+    }
     printf("half a second later: remembered %d; wrong finger counts: %d\n", m.twoRecently > 0, bad);
     return bad != 0;
 }

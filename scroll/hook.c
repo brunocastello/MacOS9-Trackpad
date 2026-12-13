@@ -1,141 +1,172 @@
-/* The scroll probe's hooks: a code resource that Scroll Probe loads into the system heap after the
- * system is up, never at boot. It watches how applications use their scroll bars and changes nothing.
- * It stays until restart.
+/* Two-finger scrolling for Mac OS 9. A code resource the Trackpad Scroll application loads into the
+ * system heap after the system is up, never at boot; it stays until restart.
+ *
+ * The driver counts lines. When the front application asks for an event and has nothing to do, it is
+ * given a made-up click on an arrow of its front window's scroll bar. It then calls TrackControl with its
+ * own scrolling procedure, which the patch here runs once per line, without any button being held.
  * Written with the help of Claude (Anthropic). */
 #include <MacTypes.h>
 #include <MacMemory.h>
 #include <Events.h>
 #include <Gestalt.h>
 #include <Memory.h>
-#include <LowMem.h>
+#include <Quickdraw.h>
 #include <MacWindows.h>
 #include <Controls.h>
+#include <Processes.h>
 #include <Patches.h>
 #include "Retro68Runtime.h"
 #include "sc_shared.h"
+#include "../driver/tp_shared.h"
 
-#define kGNEFilterAddr  ((volatile unsigned long *)0x29A)
-#define kTrackControl   0xA968
-#define kControlDispatch 0xAA73
+#define kGNEFilterAddr ((volatile unsigned long *)0x29A)
+#define kTrackControl  0xA968
+#define kUpPart        20
+#define kDownPart      21
+#define kMaxLines      8
 
-ScBlock       gSc;
-unsigned long gOldGNE, gOldTrack, gOldDispatch;
-static unsigned long gSeenTrack, gSeenClick, gSeenOther;
+typedef pascal short (*TrackProc)(ControlHandle, Point, void *);
+typedef pascal void (*ActionProc)(ControlHandle, short);
+
+static ScBlock        gSc;
+unsigned long         gOldGNE;
+static unsigned long  gOldTrack;
+static TpScrollBlock *gDrv;
+static long           gSeen;
+static ControlHandle  gFake;            /* the bar whose made-up click is on its way */
+static short          gFakePart;
+static long           gFakeLines;
+static ProcessSerialNumber gFakeApp;
 
 void TPGNEEntry(void);
-void TPTrackPatch(void);
-void TPDispatchPatch(void);
+long TPLook(EventRecord *ev);
 
-/* The patches only count and note the action procedure, then jump to the original: no register
- * other than the condition codes changes. */
+/* The filter gets the event in A1 and its result in D0 and at 4(SP); TPLook returns 1 when it has
+ * turned a null event into a click. */
 __asm__(
 "   .text\n"
-"   .globl TPTrackPatch\n"
-"TPTrackPatch:\n"
-"   addq.l  #1, gSc+8\n"                    /* gSc.trackCalls */
-"   move.l  4(%sp), gSc+24\n"               /* gSc.trackAction */
-"   move.l  gOldTrack, -(%sp)\n"
-"   rts\n"
-"   .globl TPDispatchPatch\n"
-"TPDispatchPatch:\n"
-"   cmp.w   #10, %d0\n"                     /* HandleControlClick */
-"   bne.s   1f\n"
-"   addq.l  #1, gSc+12\n"                   /* gSc.clickCalls */
-"   move.l  4(%sp), gSc+28\n"               /* gSc.clickAction */
-"   bra.s   2f\n"
-"1: addq.l  #1, gSc+16\n"                   /* gSc.otherCalls */
-"2: move.l  gOldDispatch, -(%sp)\n"
-"   rts\n"
 "   .globl TPGNEEntry\n"
 "TPGNEEntry:\n"
 "   movem.l %d0-%d2/%a0-%a1, -(%sp)\n"
+"   move.l  %a1, -(%sp)\n"
 "   jsr     TPLook\n"
-"   movem.l (%sp)+, %d0-%d2/%a0-%a1\n"
+"   addq.l  #4, %sp\n"
+"   tst.l   %d0\n"
+"   beq.s   1f\n"
+"   move.l  #1, (%sp)\n"                    /* the saved D0 */
+"   move.b  #1, 24(%sp)\n"                  /* the Boolean result */
+"1: movem.l (%sp)+, %d0-%d2/%a0-%a1\n"
 "   tst.l   gOldGNE\n"
-"   beq.s   3f\n"
+"   beq.s   2f\n"
 "   move.l  gOldGNE, -(%sp)\n"
-"3: rts\n"
+"2: rts\n"
 );
 
-static ScApp *AppEntry(const unsigned char *name)
+static pascal short TPTrack(ControlHandle c, Point start, void *action)
 {
-    unsigned long i, j;
-    for (i = 0; i < gSc.napps; i++) {
-        for (j = 0; j <= name[0] && gSc.app[i].name[j] == name[j]; j++) {}
-        if (j > name[0]) return &gSc.app[i];
+    if (gFake && c == gFake) {
+        long n = gFakeLines;
+        short part = gFakePart;
+        ActionProc proc;
+        gFake = 0;
+        gSc.handled++;
+        if (action == (void *)-1L) action = (void *)(*c)->contrlAction;
+        proc = (ActionProc)action;
+        if (action && action != (void *)-1L)
+            while (n-- > 0) { proc(c, part); gSc.lines++; }
+        gSc.value = (*c)->contrlValue;
+        return part;
     }
-    if (gSc.napps >= kScApps) return 0;
-    for (j = 0; j <= name[0]; j++) gSc.app[gSc.napps].name[j] = name[j];
-    return &gSc.app[gSc.napps++];
+    return ((TrackProc)gOldTrack)(c, start, action);
 }
 
-/* Runs inside whichever application is asking for an event. */
-void TPLook(void)
+/* The front window's rightmost vertical scroll bar that can move. */
+static ControlHandle VerticalBar(WindowPeek w)
 {
-    const unsigned char *cur = (const unsigned char *)0x910;       /* CurApName */
-    ScApp *a;
-    WindowPeek w;
-    ControlHandle c;
-    unsigned long controls = 0, bars = 0;
+    ControlHandle c, best = 0;
     int n;
-
-    if (gSc.stage == 0) return;
-    gSc.events++;
-    if (cur[0] == 0 || cur[0] > 31) return;
-    a = AppEntry(cur);
-    if (!a) return;
-    a->events++;
-
-    /* Calls seen since the last event belong, near enough, to whoever is asking now. */
-    if (gSc.trackCalls != gSeenTrack) {
-        a->trackCalls += gSc.trackCalls - gSeenTrack;
-        a->trackAction = gSc.trackAction;
-        gSeenTrack = gSc.trackCalls;
-    }
-    if (gSc.clickCalls != gSeenClick) {
-        a->clickCalls += gSc.clickCalls - gSeenClick;
-        a->clickAction = gSc.clickAction;
-        gSeenClick = gSc.clickCalls;
-    }
-    if (gSc.otherCalls != gSeenOther) {
-        a->otherCalls += gSc.otherCalls - gSeenOther;
-        gSeenOther = gSc.otherCalls;
-    }
-
-    if (gSc.stage >= 3) {
-        /* A program's patches are its own, so each application is patched from inside it. Only over
-         * the original routine: the patch jumps to one saved address. */
-        unsigned long t = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
-        unsigned long d = (unsigned long)NGetTrapAddress(kControlDispatch, ToolTrap);
-        if (t == gOldTrack) NSetTrapAddress((UniversalProcPtr)&TPTrackPatch, kTrackControl, ToolTrap);
-        if (d == gOldDispatch) NSetTrapAddress((UniversalProcPtr)&TPDispatchPatch, kControlDispatch, ToolTrap);
-        a->patch = ((t == gOldTrack || t == (unsigned long)&TPTrackPatch) &&
-                    (d == gOldDispatch || d == (unsigned long)&TPDispatchPatch)) ? 1 : 2;
-    }
-
-    if (gSc.stage < 2) return;
-    w = (WindowPeek)FrontWindow();
-    if (!w || ((unsigned long)w & 1)) return;
-    a->windows++;
     for (c = (ControlHandle)w->controlList, n = 0; c && *c && n < 64; c = (*c)->nextControl, n++) {
         const Rect *r = &(*c)->contrlRect;
         short wide = r->right - r->left, high = r->bottom - r->top;
-        controls++;
-        if (!(*c)->contrlVis) continue;
-        if ((wide >= 14 && wide <= 17 && high >= 48) || (high >= 14 && high <= 17 && wide >= 48)) {
-            if (bars == 0 || (wide <= 17 && high >= 48)) {          /* prefer a vertical one */
-                a->barTopLeft = *(const unsigned long *)&r->top;
-                a->barBottomRight = *(const unsigned long *)&r->bottom;
-                a->value = (*c)->contrlValue;
-                a->min = (*c)->contrlMin;
-                a->max = (*c)->contrlMax;
-                a->barAction = (unsigned long)(*c)->contrlAction;
-            }
-            bars++;
-        }
+        if (!(*c)->contrlVis || (UInt8)(*c)->contrlHilite == 255 || (*c)->contrlMax <= (*c)->contrlMin) continue;
+        if (wide < 14 || wide > 17 || high < 48) continue;
+        if (!best || r->left > (*best)->contrlRect.left) best = c;
     }
-    a->controls = controls;
-    a->bars = bars;
+    return best;
+}
+
+/* Where the wanted arrow is: the Appearance settings may put both arrows at one end. */
+static Boolean ArrowPoint(ControlHandle c, short part, Point *where)
+{
+    const Rect r = (*c)->contrlRect;
+    Point p;
+    p.h = (r.left + r.right) / 2;
+    for (p.v = r.top + 4; p.v < r.bottom; p.v += 6)
+        if (TestControl(c, p) == part) { *where = p; return true; }
+    return false;
+}
+
+/* Runs inside whichever application is asking for an event. */
+long TPLook(EventRecord *ev)
+{
+    ProcessSerialNumber front, me;
+    Boolean same = false;
+    WindowPeek w;
+    ControlHandle bar;
+    GrafPtr old;
+    Point where;
+    short part;
+    long pending, value;
+
+    gSc.events++;
+    /* A program's patches are its own, so each application is patched from inside it. Only over the
+     * original routine: the patch goes on to one saved address. */
+    if ((unsigned long)NGetTrapAddress(kTrackControl, ToolTrap) == gOldTrack)
+        NSetTrapAddress((UniversalProcPtr)&TPTrack, kTrackControl, ToolTrap);
+
+    if (ev->what != nullEvent) return 0;
+    if (GetCurrentProcess(&me) != noErr) return 0;
+    if (gFake && SameProcess(&me, &gFakeApp, &same) == noErr && same) { gFake = 0; gSc.missed++; }
+
+    if (!gDrv) {
+        if (Gestalt(kTpScrollSelector, &value) != noErr || ((TpScrollBlock *)value)->magic != kTpScrollMagic)
+            return 0;
+        gDrv = (TpScrollBlock *)value;
+        gSeen = gDrv->lines;
+        gSc.driver = 1;
+    }
+    pending = gDrv->lines - gSeen;
+    if (pending == 0) return 0;
+    if (TickCount() - gDrv->tick > 30) { gSeen += pending; return 0; }      /* stale: drop it */
+    if (GetFrontProcess(&front) != noErr || SameProcess(&me, &front, &same) != noErr || !same) return 0;
+    if (Button()) { gSeen += pending; return 0; }
+
+    gSeen += pending;
+    part = pending > 0 ? kDownPart : kUpPart;
+    if (pending < 0) pending = -pending;
+    if (pending > kMaxLines) pending = kMaxLines;
+
+    w = (WindowPeek)FrontWindow();
+    if (!w || ((unsigned long)w & 1)) return 0;
+    bar = VerticalBar(w);
+    if (!bar || !ArrowPoint(bar, part, &where)) { gSc.noBar++; return 0; }
+
+    GetPort(&old);
+    SetPort((GrafPtr)w);
+    LocalToGlobal(&where);
+    SetPort(old);
+
+    gFake = bar;
+    gFakePart = part;
+    gFakeLines = pending;
+    gFakeApp = me;
+    gSc.clicks++;
+    ev->what = mouseDown;
+    ev->where = where;
+    ev->when = TickCount();
+    ev->message = 0;
+    ev->modifiers = 0;                                  /* button down, no keys */
+    return 1;
 }
 
 void _start(void)
@@ -151,7 +182,6 @@ void _start(void)
 
     gSc.magic = kScMagic;
     gOldTrack = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
-    gOldDispatch = (unsigned long)NGetTrapAddress(kControlDispatch, ToolTrap);
     if (NewGestaltValue(kScSelector, (long)&gSc) != noErr) return;
     gOldGNE = *kGNEFilterAddr;
     *kGNEFilterAddr = (unsigned long)&TPGNEEntry;

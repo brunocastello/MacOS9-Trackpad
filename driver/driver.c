@@ -27,6 +27,7 @@ typedef OSStatus (*TpClearStall)(USBPipeRef ref);
 static TpUSBCall    fpConfigureInterface, fpDeviceRequest, fpFindNextPipe, fpIntRead;
 static TpClearStall fpClearStall;
 static TpBlock      gBlk;
+static TpScrollBlock gScroll;
 static struct { USBPB pb; UInt8 pad[128]; } gIo;    /* the USL writes past the USBPB */
 static USBInterfaceRef gIface;
 static USBPipeRef      gPipe;
@@ -100,6 +101,10 @@ static void Pointer(void)
     int dx, dy;
     TpMotionFrame(&gMotion, gReport, &dx, &dy);
     gBlk.fingers = gMotion.fingers;
+    if (gMotion.scroll) {
+        gScroll.lines += gMotion.scroll;
+        gScroll.tick = TickCount();
+    }
     if (!gCursor) return;
     if (gBlk.flipX) dx = -dx;
     if (gBlk.flipY) dy = -dy;
@@ -325,13 +330,16 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     if (gIface == ref && !gRemoving) return noErr;
     /* First load, or the system took the device away (sleep) and is handing it back. */
     gStalls = gReinits = gDepth = 0;
-    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = gMotion.twoRecently = 0;
+    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = gMotion.twoRecently = gMotion.scrolling = 0;
     gBlk.inits++;
 
     gBlk.magic = kTpMagic;
     gBlk.ifaceNum = num;
     if (NewGestaltValue(kTpSelector, (long)&gBlk) != noErr)
         (void)ReplaceGestaltValue(kTpSelector, (long)&gBlk);
+    gScroll.magic = kTpScrollMagic;
+    if (NewGestaltValue(kTpScrollSelector, (long)&gScroll) != noErr)
+        (void)ReplaceGestaltValue(kTpScrollSelector, (long)&gScroll);
 
     err = LoadUSB();
     if (err != noErr) { Fail(err); return err; }
@@ -373,7 +381,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 0, 6, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 0, 7, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 

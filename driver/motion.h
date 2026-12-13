@@ -22,6 +22,9 @@
 #define TPM_TAPMOVE  48         /* position units a tapping finger may wander */
 #define TPM_TAPMAX2  30         /* two fingers land and lift further apart in time (250 ms) */
 #define TPM_CLICK    8          /* reports the button stays down for a tap */
+#define TPM_SCROLLWAIT 32       /* reports two fingers must rest before they can scroll: longer than a tap */
+#define TPM_SCROLLGO 40         /* position units of travel that start a scroll */
+#define TPM_LINE     24         /* position units per line scrolled */
 
 typedef struct {
     int started, frame, touching, have, age, fingers;
@@ -33,7 +36,27 @@ typedef struct {
     int tapFingers, clickRight;         /* two-finger taps are the secondary click */
     int twoRecently;                    /* counts down after two fingers were last seen */
     long tapX, tapY;
+    int scroll, scrolling, twoAge;      /* scroll: lines this report, positive = fingers moved down */
+    long scrollFilt, scrollRef, travel;
 } TpMotion;
+
+static void TpScroll(TpMotion *m, long y, int button)
+{
+    m->scroll = 0;
+    if (!m->touching) { m->scrolling = 0; m->twoAge = 0; m->travel = 0; return; }
+    if (m->fingers != 2 || button) { m->twoAge = 0; if (!m->scrolling) m->travel = 0; return; }
+    if (m->twoAge == 0) m->scrollFilt = m->scrollRef = y;
+    if (m->twoAge <= TPM_SCROLLWAIT) m->twoAge++;
+    m->scrollFilt = (3 * m->scrollFilt + y) / 4;
+    if (m->twoAge <= TPM_SCROLLWAIT) { m->scrollRef = m->scrollFilt; return; }
+    m->travel += m->scrollFilt - m->scrollRef;
+    m->scrollRef = m->scrollFilt;
+    if (!m->scrolling && (m->travel > TPM_SCROLLGO * TPM_SUB || m->travel < -TPM_SCROLLGO * TPM_SUB))
+        m->scrolling = 1;
+    if (!m->scrolling) return;
+    m->scroll = (int)(m->travel / (TPM_LINE * TPM_SUB));
+    m->travel -= (long)m->scroll * TPM_LINE * TPM_SUB;
+}
 
 static void TpAxes(const unsigned char *d, unsigned char *v)
 {
@@ -133,7 +156,9 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
         m->clickRight = m->tapFingers > 1;
     }
 
-    if (m->fingers != 1) {                                  /* nothing, or two: hold still */
+    TpScroll(m, y, d[80] & 1);
+
+    if (m->fingers != 1 || m->scrolling) {                  /* nothing, two, or scrolling: hold still */
         m->have = 0;
         return;
     }

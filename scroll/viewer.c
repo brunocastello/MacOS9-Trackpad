@@ -1,4 +1,4 @@
-/* Scroll Probe: loads the watching hooks one stage at a time and saves what they see.
+/* Trackpad Scroll: turns two-finger scrolling on (until restart) and shows what it is doing.
  * Written with the help of Claude (Anthropic). */
 #include <Quickdraw.h>
 #include <Fonts.h>
@@ -21,7 +21,6 @@ static int gLen = 0;
 static const char *gMsg = "";
 
 static void Put(const char *s) { while (*s && gLen < 390) gLine[gLen++] = *s++; }
-static void PutP(const unsigned char *p) { int i; for (i = 1; i <= p[0] && gLen < 390; i++) gLine[gLen++] = p[i]; }
 static void Num(long v)
 {
     char t[14]; int n = 0; unsigned long u;
@@ -31,21 +30,11 @@ static void Num(long v)
 }
 static void Field(const char *name, long v) { Put(name); Num(v); }
 
-static void RowOne(const ScApp *a)
+static void Counts(void)
 {
-    PutP(a->name); Field(": events ", a->events); Field("  windows ", a->windows);
-    Field("  controls ", a->controls); Field("  bars ", a->bars);
-}
-static void RowTwo(const ScApp *a)
-{
-    Field("      Track ", a->trackCalls); Field("  Click ", a->clickCalls); Field("  other ", a->otherCalls);
-    Field("  action ", a->trackAction || a->clickAction); Field("  barAction ", a->barAction != 0); Field("  patch ", a->patch);
-}
-static void RowThree(const ScApp *a)
-{
-    Field("      bar ", (short)(a->barTopLeft >> 16)); Field(",", (short)a->barTopLeft);
-    Field(" to ", (short)(a->barBottomRight >> 16)); Field(",", (short)a->barBottomRight);
-    Field("  value ", a->value); Field("  min ", a->min); Field("  max ", a->max);
+    Field("driver ", gB->driver); Field("   events ", gB->events); Field("   clicks ", gB->clicks);
+    Field("   handled ", gB->handled); Field("   missed ", gB->missed); Field("   no bar ", gB->noBar);
+    Field("   lines ", gB->lines); Field("   value ", gB->value);
 }
 
 static void Show(short *y) { *y += 13; MoveTo(10, *y); DrawText(gLine, 0, gLen); gLen = 0; }
@@ -53,20 +42,15 @@ static void Show(short *y) { *y += 13; MoveTo(10, *y); DrawText(gLine, 0, gLen);
 static void Draw(WindowPtr w)
 {
     short y = 4;
-    unsigned long i;
     SetPort(w);
     EraseRect(&w->portRect);
     TextSize(9);
     gLen = 0;
-    Put("1 = count events    2 = also find scroll bars    3 = also watch clicks on them"); Show(&y);
-    Put("S = save to the desktop    Q = quit"); Show(&y);
-    Field("STAGE NOW ", gB ? (long)gB->stage : 0); Field("    events ", gB ? (long)gB->events : 0); Show(&y);
-    Put(gMsg); Show(&y);
+    Put(gB ? "Two-finger scrolling is ON until restart. You may quit." : gMsg); Show(&y);
     if (!gB) return;
-    for (i = 0; i < gB->napps && i < kScApps; i++) {
-        RowOne(&gB->app[i]); Show(&y);
-        RowTwo(&gB->app[i]); Show(&y);
-    }
+    Put("S = save to the desktop    Q = quit"); Show(&y);
+    Put(gMsg); Show(&y);
+    Counts(); Show(&y);
 }
 
 static OSErr EndLine(short ref)
@@ -83,7 +67,6 @@ static OSErr Save(void)
     short vRef, ref;
     long dir;
     FSSpec spec;
-    unsigned long i;
     OSErr err;
     if (!gB) return noErr;
     err = FindFolder(kOnSystemDisk, kDesktopFolderType, kDontCreateFolder, &vRef, &dir);
@@ -94,13 +77,7 @@ static OSErr Save(void)
     if (err == noErr) err = FSpOpenDF(&spec, fsWrPerm, &ref);
     if (err != noErr) return err;
     gLen = 0;
-    Field("stage ", gB->stage); Field("  events ", gB->events); Field("  Track ", gB->trackCalls); Field("  Click ", gB->clickCalls);
-    Field("  other ", gB->otherCalls); err = EndLine(ref);
-    for (i = 0; i < gB->napps && i < kScApps && err == noErr; i++) {
-        RowOne(&gB->app[i]); err = EndLine(ref);
-        if (err == noErr) { RowTwo(&gB->app[i]); err = EndLine(ref); }
-        if (err == noErr) { RowThree(&gB->app[i]); err = EndLine(ref); }
-    }
+    Counts(); err = EndLine(ref);
     gLen = 0;
     (void)FSClose(ref);
     (void)FlushVol(NULL, vRef);
@@ -126,20 +103,6 @@ static void Load(void)
     if (!gB) gMsg = "The hooks did not install. Tell Claude.";
 }
 
-static void Stage(WindowPtr w, unsigned long n)
-{
-    unsigned long now = gB ? gB->stage : 0;
-    if (n <= now) { gMsg = "That stage is already on."; return; }
-    if (n != now + 1) { gMsg = "Turn the stages on in order: 1, 2, 3."; return; }
-    (void)Save();                       /* keep the earlier results if this stage freezes the Mac */
-    gMsg = "Turning the stage on...";
-    Draw(w);
-    if (!gB) Load();
-    if (!gB) return;
-    gB->stage = n;
-    gMsg = "Stage on. Try it in other programs, then come back here.";
-}
-
 int main(void)
 {
     Rect r;
@@ -157,9 +120,10 @@ int main(void)
     InitCursor();
 
     Find();
+    if (!gB) Load();
 
-    SetRect(&r, 20, 44, 520, 460);
-    w = NewWindow(NULL, &r, "\pScroll Probe", true, noGrowDocProc, (WindowPtr)-1L, true, 0);
+    SetRect(&r, 20, 44, 560, 130);
+    w = NewWindow(NULL, &r, "\pTrackpad Scroll", true, noGrowDocProc, (WindowPtr)-1L, true, 0);
 
     while (!done) {
         if (WaitNextEvent(everyEvent, &e, 30, NULL)) {
@@ -170,7 +134,6 @@ int main(void)
             } else if (e.what == keyDown) {
                 char c = e.message & charCodeMask;
                 if (c == 'q' || c == 'Q') done = true;
-                else if (c >= '1' && c <= '3') { Stage(w, c - '0'); Draw(w); }
                 else if (gB && (c == 's' || c == 'S')) {
                     gMsg = Save() == noErr ? "Saved: Scroll Log, on the desktop." : "Could not write the file.";
                     Draw(w);

@@ -6,5 +6,5 @@ project(ScrollProbe C)
 add_executable(ScrollHook hook.c)
 set_target_properties(ScrollHook PROPERTIES OUTPUT_NAME ScrollHook.flt LINK_FLAGS -Wl,--mac-flat)
 
-add_application(ScrollProbe viewer.c hook.r TYPE "APPL" CREATOR "TPsv")
-add_dependencies(ScrollProbe ScrollHook)
+add_application(TrackpadScroll viewer.c hook.r TYPE "APPL" CREATOR "TPsv")
+add_dependencies(TrackpadScroll ScrollHook)
