@@ -1,0 +1,150 @@
+/* Scroll Probe: shows what Trackpad Scroll has seen, and saves it to the desktop.
+ * Written with the help of Claude (Anthropic). */
+#include <Quickdraw.h>
+#include <Fonts.h>
+#include <Windows.h>
+#include <Menus.h>
+#include <TextEdit.h>
+#include <Dialogs.h>
+#include <Events.h>
+#include <Gestalt.h>
+#include <Files.h>
+#include <Folders.h>
+#include <Script.h>
+#include "sc_shared.h"
+
+static ScBlock *gB = 0;
+static char gLine[400];
+static int gLen = 0;
+static const char *gMsg = "";
+
+static void Put(const char *s) { while (*s && gLen < 390) gLine[gLen++] = *s++; }
+static void PutP(const unsigned char *p) { int i; for (i = 1; i <= p[0] && gLen < 390; i++) gLine[gLen++] = p[i]; }
+static void Num(long v)
+{
+    char t[14]; int n = 0; unsigned long u;
+    if (v < 0) { Put("-"); u = (unsigned long)(-v); } else u = (unsigned long)v;
+    do { t[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    while (n && gLen < 390) gLine[gLen++] = t[--n];
+}
+static void Field(const char *name, long v) { Put(name); Num(v); }
+
+static void RowOne(const ScApp *a)
+{
+    PutP(a->name); Field(": events ", a->events); Field("  windows ", a->windows);
+    Field("  controls ", a->controls); Field("  bars ", a->bars);
+}
+static void RowTwo(const ScApp *a)
+{
+    Field("      Track ", a->trackCalls); Field("  Click ", a->clickCalls); Field("  other ", a->otherCalls);
+    Field("  action ", a->trackAction || a->clickAction); Field("  barAction ", a->barAction != 0);
+}
+static void RowThree(const ScApp *a)
+{
+    Field("      bar ", (short)(a->barTopLeft >> 16)); Field(",", (short)a->barTopLeft);
+    Field(" to ", (short)(a->barBottomRight >> 16)); Field(",", (short)a->barBottomRight);
+    Field("  value ", a->value); Field("  min ", a->min); Field("  max ", a->max);
+}
+
+static void Show(short *y) { *y += 13; MoveTo(10, *y); DrawText(gLine, 0, gLen); gLen = 0; }
+
+static void Draw(WindowPtr w)
+{
+    short y = 4;
+    unsigned long i;
+    SetPort(w);
+    EraseRect(&w->portRect);
+    TextSize(9);
+    gLen = 0;
+    if (!gB) { Put("Trackpad Scroll is not loaded."); Show(&y); return; }
+    Field("S = save to the desktop    Q = quit    events ", gB->events); Show(&y);
+    Put(gMsg); Show(&y);
+    for (i = 0; i < gB->napps && i < kScApps; i++) {
+        RowOne(&gB->app[i]); Show(&y);
+        RowTwo(&gB->app[i]); Show(&y);
+    }
+}
+
+static OSErr Line(short ref)
+{
+    long n;
+    gLine[gLen++] = '\r';
+    n = gLen;
+    gLen = 0;
+    return FSWrite(ref, &n, gLine);
+}
+
+static OSErr Save(void)
+{
+    short vRef, ref;
+    long dir;
+    FSSpec spec;
+    unsigned long i;
+    OSErr err = FindFolder(kOnSystemDisk, kDesktopFolderType, kDontCreateFolder, &vRef, &dir);
+    if (err != noErr) return err;
+    (void)FSMakeFSSpec(vRef, dir, "\pScroll Log", &spec);
+    (void)FSpDelete(&spec);
+    err = FSpCreate(&spec, 'ttxt', 'TEXT', smSystemScript);
+    if (err == noErr) err = FSpOpenDF(&spec, fsWrPerm, &ref);
+    if (err != noErr) return err;
+    gLen = 0;
+    Field("events ", gB->events); Field("  Track ", gB->trackCalls); Field("  Click ", gB->clickCalls);
+    Field("  other ", gB->otherCalls); err = Line(ref);
+    for (i = 0; i < gB->napps && i < kScApps && err == noErr; i++) {
+        RowOne(&gB->app[i]); err = Line(ref);
+        if (err == noErr) { RowTwo(&gB->app[i]); err = Line(ref); }
+        if (err == noErr) { RowThree(&gB->app[i]); err = Line(ref); }
+    }
+    gLen = 0;
+    (void)FSClose(ref);
+    (void)FlushVol(NULL, vRef);
+    return err;
+}
+
+int main(void)
+{
+    Rect r;
+    WindowPtr w;
+    EventRecord e;
+    Boolean done = false;
+    long value = 0;
+    unsigned long last = 0;
+
+    InitGraf(&qd.thePort);
+    InitFonts();
+    InitWindows();
+    InitMenus();
+    TEInit();
+    InitDialogs(NULL);
+    InitCursor();
+
+    if (Gestalt(kScSelector, &value) == noErr && value != 0 && ((ScBlock *)value)->magic == kScMagic)
+        gB = (ScBlock *)value;
+
+    SetRect(&r, 20, 44, 520, 460);
+    w = NewWindow(NULL, &r, "\pScroll Probe", true, noGrowDocProc, (WindowPtr)-1L, true, 0);
+
+    while (!done) {
+        if (WaitNextEvent(everyEvent, &e, 30, NULL)) {
+            if (e.what == updateEvt) {
+                BeginUpdate((WindowPtr)e.message);
+                Draw((WindowPtr)e.message);
+                EndUpdate((WindowPtr)e.message);
+            } else if (e.what == keyDown) {
+                char c = e.message & charCodeMask;
+                if (c == 'q' || c == 'Q') done = true;
+                else if (gB && (c == 's' || c == 'S')) {
+                    gMsg = Save() == noErr ? "Saved: Scroll Log, on the desktop." : "Could not write the file.";
+                    Draw(w);
+                }
+            } else if (e.what == mouseDown) {
+                WindowPtr hit;
+                short part = FindWindow(e.where, &hit);
+                if (part == inGoAway && TrackGoAway(hit, e.where)) done = true;
+                else if (part == inDrag) DragWindow(hit, e.where, &qd.screenBits.bounds);
+            }
+        }
+        if (gB && TickCount() - last >= 60) { last = TickCount(); Draw(w); }
+    }
+    return 0;
+}

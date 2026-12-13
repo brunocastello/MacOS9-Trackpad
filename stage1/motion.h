@@ -20,6 +20,7 @@
 #define TPM_SETTLE   4          /* reports ignored while a finger lands */
 #define TPM_TAPMAX   22         /* reports: a touch this short (about 180 ms) can be a tap */
 #define TPM_TAPMOVE  48         /* position units a tapping finger may wander */
+#define TPM_TAPMAX2  30         /* two fingers land and lift further apart in time (250 ms) */
 #define TPM_CLICK    8          /* reports the button stays down for a tap */
 
 typedef struct {
@@ -115,20 +116,23 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
      * together, so wandering is only judged while all of them are down. */
     if (m->click > 0) m->click--;
     if (m->touching) {
+        long limit = (long)TPM_TAPMOVE * TPM_SUB;
         if (!was) { m->tapFrames = 0; m->tapBad = 0; m->tapFingers = 0; }
-        if (m->tapFrames <= TPM_TAPMAX) m->tapFrames++;
-        if (m->fingers > 2 || (d[80] & 1)) m->tapBad = 1;
+        if (m->tapFrames <= TPM_TAPMAX2) m->tapFrames++;
+        if (d[80] & 1) m->tapBad = 1;
         if (m->fingers > m->tapFingers) { m->tapFingers = m->fingers; m->tapX = x; m->tapY = y; }
         else if (m->tapFrames <= 2) { m->tapX = x; m->tapY = y; }
-        else if (m->fingers < m->tapFingers) { }
-        else if (x - m->tapX > TPM_TAPMOVE * TPM_SUB || m->tapX - x > TPM_TAPMOVE * TPM_SUB ||
-                 y - m->tapY > TPM_TAPMOVE * TPM_SUB || m->tapY - y > TPM_TAPMOVE * TPM_SUB)
-            m->tapBad = 1;
-    } else if (was && !m->tapBad && m->tapFrames >= 2 && m->tapFrames <= TPM_TAPMAX)
-    {
+        else if (m->tapFingers == 1) {
+            /* Not judged for two: the point between them jumps with each one's pressure. */
+            if (x - m->tapX > limit || m->tapX - x > limit || y - m->tapY > limit || m->tapY - y > limit)
+                m->tapBad = 1;
+        }
+    } else if (was && !m->tapBad && m->tapFrames >= 2 &&
+               m->tapFrames <= (m->tapFingers > 1 ? TPM_TAPMAX2 : TPM_TAPMAX)) {
         m->click = TPM_CLICK;
-        m->clickRight = m->tapFingers == 2;
+        m->clickRight = m->tapFingers > 1;
     }
+
     if (m->fingers != 1) {                                  /* nothing, or two: hold still */
         m->have = 0;
         return;

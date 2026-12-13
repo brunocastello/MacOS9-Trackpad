@@ -43,6 +43,11 @@ jobs:
               cp /tmp/build/TrackpadSpeed.bin out/
               cp "/tmp/build/Trackpad Driver.bin" out/TrackpadDriver.bin
               cp /tmp/build/TrackpadLog.bin out/
+              cp /tmp/build/ScrollProbe.bin out/
+              tc68=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake
+              cmake -S scroll -B /tmp/build68 -DCMAKE_TOOLCHAIN_FILE="$tc68"
+              cmake --build /tmp/build68
+              cp "/tmp/build68/Trackpad Scroll.bin" out/TrackpadScroll.bin
             '
           ls -l out
 
