@@ -55,40 +55,50 @@ def trackpad(g, x0, y0, x1, y1):
     pts = rect(x0, y0, x1, y1) - {(x0, y0), (x1, y0), (x0, y1), (x1, y1)}
     if x1 - x0 > 8:
         pts -= {(x0 + 1, y1), (x1 - 1, y1), (x0, y1 - 1), (x1, y1 - 1)}
-    g.shape(pts, GE, G5, W, GD)
+    g.put({q for q in shift(pts, 1, 1) if q not in pts}, G8)     # drop shadow
+    g.shape(pts, GE, K, W, GD)
     cut = y0 + int((y1 - y0) * 0.55 + 0.5)
-    g.put(rect(x0 + 1, cut, x1 - 1, cut), G5)
+    g.put(rect(x0 + 1, cut, x1 - 1, cut), K)
     g.put(rect(x0 + 1, cut + 1, x1 - 2, cut + 1), W)
 
 def driver(n):
-    """The plain extension icon, a puzzle piece, with the trackpad on it."""
+    """The system's extension icon: a square with a dovetail cut out of its left side and the matching
+    tab on its right. The trackpad sits on it."""
     g = Icon(n)
     if n == 32:
-        piece = (rect(3, 8, 24, 28) | disc(13.5, 6, 4.3) | disc(26, 18, 4.3)) - disc(3, 18, 3.4)
-        g.shape(shift(piece, 0, 2), G7, K)                        # thickness
-        g.shape(piece, grey(0xCC), K, W, grey(0x99))
-        trackpad(g, 7, 12, 22, 25)
+        body = rect(0, 0, 28, 31)
+        socket = rect(0, 12, 2, 21) | {(2, 11), (2, 22), (3, 11), (3, 22)} | rect(3, 12, 3, 21)
+        tab = rect(29, 12, 31, 21) | {(30, 11), (31, 11), (30, 22), (31, 22)}
+        g.shape((body - socket) | tab, GD, K, W, GA)
+        trackpad(g, 7, 8, 23, 22)
     else:
-        piece = (rect(1, 4, 12, 14) | disc(6.5, 3, 2.3) | disc(13, 9, 2.3)) - disc(1, 9, 1.6)
-        g.shape(piece, grey(0xCC), K, W, grey(0x99))
-        trackpad(g, 2, 5, 11, 13)
+        body = rect(0, 0, 13, 15)
+        socket = rect(0, 6, 1, 9) | {(1, 5), (1, 10)}
+        tab = rect(14, 6, 15, 9) | {(15, 5), (15, 10)}
+        g.shape((body - socket) | tab, GD, K, W)
+        trackpad(g, 3, 3, 11, 12)
     return g.p
 
 def panel(n):
-    """The plain control panel icon, a panel over its slider, with the trackpad on it."""
+    """The system's control panel icon: a square with a strip along the bottom holding a slider."""
     g = Icon(n)
     if n == 32:
-        g.shape(rect(2, 1, 29, 21), grey(0xCC), K, W, grey(0x99))
-        trackpad(g, 6, 3, 25, 19)
-        g.shape(rect(2, 23, 29, 30), grey(0xCC), K, W, grey(0x99))
-        g.put(rect(5, 26, 26, 26), G5); g.put(rect(5, 27, 26, 27), W)
-        g.shape(rect(17, 24, 21, 29), GE, K, W, GA)               # the slider's knob
+        g.shape(rect(1, 0, 30, 31), GD, K, W, GA)
+        g.put(rect(2, 23, 29, 23), K)                             # the line above the strip
+        g.put(rect(2, 24, 29, 24), W)
+        for x0, x1 in ((3, 14), (18, 28)):                        # the track, either side of the knob
+            g.put(rect(x0, 26, x1, 28), G5)
+            g.put(rect(x0 + 1, 27, x1 - 1, 27), GA)
+        g.put(rect(17, 25, 17, 30), K)                            # the L shaped knob
+        g.put(rect(14, 29, 16, 30), K)
+        g.put(rect(16, 26, 16, 28), W)
+        trackpad(g, 7, 3, 23, 18)
     else:
-        g.shape(rect(0, 0, 15, 11), grey(0xCC), K, W)
-        trackpad(g, 3, 1, 12, 10)
-        g.shape(rect(0, 12, 15, 15), grey(0xCC), K)
-        g.put(rect(2, 13, 13, 13), G5)
-        g.shape(rect(9, 12, 11, 15), GE, K)
+        g.shape(rect(0, 0, 15, 15), GD, K, W)
+        g.put(rect(1, 11, 14, 11), K)
+        g.put(rect(2, 13, 6, 13), G5); g.put(rect(10, 13, 13, 13), G5)
+        g.put(rect(8, 12, 8, 14), K); g.put([(7, 14)], K)
+        trackpad(g, 4, 2, 11, 8)
     return g.p
 
 def bits(img, test):
