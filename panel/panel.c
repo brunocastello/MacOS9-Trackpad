@@ -1,8 +1,7 @@
-/* Trackpad Gestures: the control panel of Trackpad Driver. Settings take effect at once, are written to
- * the Preferences folder, and are read by the driver when it loads. The pictures are drawn here.
+/* Trackpad: the control panel of Trackpad Driver, laid out like the Mouse control panel. Settings take
+ * effect at once, are written to the Preferences folder, and are read by the driver when it loads.
  * Written with the help of Claude (Anthropic). */
 #include <Quickdraw.h>
-#include <QDOffscreen.h>
 #include <Fonts.h>
 #include <Windows.h>
 #include <Menus.h>
@@ -21,27 +20,46 @@
 #include "tp_prefs.h"
 #include "../scroll/sc_shared.h"
 
-enum { kMove, kTap, kTwoTap, kDrag, kScroll, kScrollBack };
-enum { cPointer, cScrollSpeed, cTap, cSecondary, cDrag, cScroll, cInvert, cCount };
+#define kColumn 212
+#define kWidth  (2 * kColumn)
+#define kHeight 180
 
-static const struct { short top, left, bottom, right, proc, anim; const char *title; } kItems[cCount] = {
-    {  34, 20,  56, 230, kControlSliderProc + kControlSliderHasTickMarks, kMove,   "Tracking speed" },
-    {  86, 20, 108, 230, kControlSliderProc + kControlSliderHasTickMarks, kScroll, "Scrolling speed" },
-    { 134, 20, 152, 230, kControlCheckBoxProc, kTap,        "Tap to click" },
-    { 156, 20, 174, 230, kControlCheckBoxProc, kTwoTap,     "Two-finger secondary click" },
-    { 178, 20, 196, 230, kControlCheckBoxProc, kDrag,       "Tap and drag" },
-    { 200, 20, 218, 230, kControlCheckBoxProc, kScroll,     "Two-finger scrolling" },
-    { 222, 40, 240, 230, kControlCheckBoxProc, kScrollBack, "Reverse direction" }};
+enum { cPointer, cScrollSpeed, cTap, cDrag, cSecondary, cScroll, cInvert, cCount };
 
-static const Rect kPreview = { 20, 248, 200, 448 };
+static const struct { short top, left, bottom, right, proc; const char *title; } kItems[cCount] = {
+    {  50,  20,  72, 192, kControlSliderProc + kControlSliderHasTickMarks, "" },
+    {  50, 232,  72, 404, kControlSliderProc + kControlSliderHasTickMarks, "" },
+    { 108,  16, 126, 208, kControlCheckBoxProc, "Tap to click" },
+    { 130,  16, 148, 208, kControlCheckBoxProc, "Tap and drag" },
+    { 152,  16, 170, 208, kControlCheckBoxProc, "Two-finger secondary click" },
+    { 108, 228, 126, 416, kControlCheckBoxProc, "Two-finger scrolling" },
+    { 130, 248, 148, 416, kControlCheckBoxProc, "Reverse direction" }};
+
+/* X is ink, . is white, space lets the window show through. */
+static const char *const kArrow[] = {
+    "X          ",
+    "XX         ",
+    "X.X        ",
+    "X..X       ",
+    "X...X      ",
+    "X....X     ",
+    "X.....X    ",
+    "X......X   ",
+    "X.......X  ",
+    "X........X ",
+    "X.....XXXXX",
+    "X..X..X    ",
+    "X.X X..X   ",
+    "XX  X..X   ",
+    "X    X..X  ",
+    "     X..X  ",
+    "      XX   " };
 
 static TpPrefs gPrefs;
 static TpPrefs *gLive = 0;          /* the driver's copy */
 static TpBlock *gDrv = 0;
 static WindowPtr gWindow;
 static ControlHandle gControl[cCount];
-static GWorldPtr gBuffer = 0;
-static int gAnim = kMove, gFrame = 0;
 
 static void Text(short h, short v, const char *s)
 {
@@ -49,6 +67,13 @@ static void Text(short h, short v, const char *s)
     while (s[n]) n++;
     MoveTo(h, v);
     DrawText(s, 0, n);
+}
+
+static void Centered(short middle, short v, const char *s)
+{
+    short n = 0;
+    while (s[n]) n++;
+    Text((short)(middle - TextWidth(s, 0, n) / 2), v, s);
 }
 
 /* ---- settings ---- */
@@ -99,170 +124,97 @@ static void SavePrefs(void)
 
 static void Enable(void)
 {
-    if (gControl[cInvert]) HiliteControl(gControl[cInvert], gPrefs.scroll ? 0 : 255);
-    if (gControl[cScrollSpeed]) HiliteControl(gControl[cScrollSpeed], gPrefs.scroll ? 0 : 255);
+    if (!gControl[cInvert]) return;
+    HiliteControl(gControl[cInvert], gPrefs.scroll ? 0 : 255);
+    HiliteControl(gControl[cScrollSpeed], gPrefs.scroll ? 0 : 255);
+    HiliteControl(gControl[cDrag], gPrefs.tap ? 0 : 255);
 }
 
-/* ---- the animated picture ---- */
+/* ---- the little pictures over the sliders ---- */
 
-static void Finger(short h, short v, Boolean touching)
+/* The pointer, with as many streaks behind it as it is fast. */
+static void Pointer(short h, short v, int streaks)
 {
-    Rect r;
-    RGBColor blue = { 0x2000, 0x5000, 0xD000 }, black = { 0, 0, 0 };
-    SetRect(&r, h - 9, v - 9, h + 9, v + 9);
-    RGBForeColor(&blue);
-    if (touching) PaintOval(&r); else { PenSize(2, 2); FrameOval(&r); PenSize(1, 1); }
-    RGBForeColor(&black);
-}
-
-static void Ring(short h, short v, short size)
-{
-    Rect r;
-    SetRect(&r, h - size, v - size, h + size, v + size);
-    FrameOval(&r);
-}
-
-static void Arrow(short h, short from, short to)
-{
-    short d = to > from ? -6 : 6;
-    PenSize(2, 2);
-    MoveTo(h, from); LineTo(h, to);
-    LineTo(h - 6, to + d); MoveTo(h, to); LineTo(h + 6, to + d);
-    PenSize(1, 1);
-}
-
-/* A triangle wave: 0..span and back, over 2 * half frames. */
-static short Swing(int frame, int half, short span)
-{
-    int k = frame % (2 * half);
-    if (k >= half) k = 2 * half - k;
-    return (short)((long)span * k / half);
-}
-
-/* Draws one frame into the current port, with the picture at 0,0. */
-static void PaintScene(void)
-{
-    static const char *kCaption[] = {
-        "Slide one finger", "Tap once", "Tap with two fingers",
-        "Tap, touch again and move", "Slide two fingers", "Slide two fingers (reversed)" };
-    Rect all, pad, button, win;
-    RGBColor grey = { 0xDDDD, 0xDDDD, 0xDDDD }, black = { 0, 0, 0 };
-    int k = gFrame % 40;
-
-    SetRect(&all, 0, 0, 200, 180);
-    EraseRect(&all);
-    FrameRect(&all);
-    TextFont(1); TextSize(10);
-    Text(10, 170, kCaption[gAnim]);
-
-    SetRect(&pad, 30, 56, 170, 136);
-    SetRect(&button, 70, 140, 130, 154);
-    RGBForeColor(&grey);
-    PaintRoundRect(&pad, 12, 12);
-    PaintRoundRect(&button, 8, 8);
-    RGBForeColor(&black);
-    FrameRoundRect(&pad, 12, 12);
-    FrameRoundRect(&button, 8, 8);
-
-    SetRect(&win, 60, 10, 140, 46);                 /* a little screen showing the result */
-    FrameRect(&win);
-
-    switch (gAnim) {
-    case kMove: {
-        short x = Swing(gFrame, 30, 80), y = Swing(gFrame, 17, 36);
-        Finger(60 + x, 78 + y, true);
-        MoveTo(70 + x * 6 / 8, 16 + y / 2); Line(0, 11); Line(3, -3); Line(5, 0); Line(-8, -8);
-        break; }
-    case kTap:
-    case kTwoTap: {
-        Boolean down = k >= 12 && k < 18;
-        Finger(gAnim == kTap ? 100 : 76, 96, down);
-        if (gAnim == kTwoTap) Finger(124, 96, down);
-        if (k >= 18 && k < 26) {
-            Ring(gAnim == kTap ? 100 : 76, 96, 10 + (k - 18) * 2);
-            if (gAnim == kTwoTap) Ring(124, 96, 10 + (k - 18) * 2);
-        }
-        if (k >= 18) {
-            if (gAnim == kTap) { Ring(100, 28, 6); Ring(100, 28, 2); }
-            else {                                  /* a contextual menu */
-                Rect m;
-                int i;
-                SetRect(&m, 92, 14, 132, 44);
-                EraseRect(&m); FrameRect(&m);
-                for (i = 0; i < 3; i++) { MoveTo(97, 21 + i * 8); Line(28, 0); }
+    RGBColor white = { 0xFFFF, 0xFFFF, 0xFFFF }, black = { 0, 0, 0 };
+    int x, y, i;
+    for (y = 0; y < 17; y++)
+        for (x = 0; kArrow[y][x]; x++)
+            if (kArrow[y][x] != ' ') {
+                Rect dot;
+                SetRect(&dot, h + x, v + y, h + x + 1, v + y + 1);
+                RGBForeColor(kArrow[y][x] == 'X' ? &black : &white);
+                PaintRect(&dot);
             }
-        }
-        break; }
-    case kDrag: {
-        short x = 0;
-        Boolean down = (k >= 4 && k < 8) || k >= 12;
-        Rect icon;
-        if (k >= 16) x = (short)((k - 16) * 2);
-        Finger(70 + x, 96, down && k < 36);
-        SetRect(&icon, 68 + x * 2 / 3, 20, 84 + x * 2 / 3, 36);
-        if (k >= 12 && k < 36) PaintRect(&icon); else FrameRect(&icon);
-        break; }
-    default: {
-        short y = (short)(k < 30 ? k : 30), line, shift;
-        Boolean back = gAnim == kScrollBack;
-        Finger(80, 78 + y, k < 32);
-        Finger(120, 78 + y, k < 32);
-        Arrow(152, back ? 112 : 80, back ? 80 : 112);
-        shift = (short)((back ? 30 - y : y) % 9);
-        for (line = 16; line < 46; line += 9)
-            if (line - shift > 11) { MoveTo(66, line - shift); Line(60, 0); }
-        MoveTo(132, 10); Line(0, 35);
-        { Rect thumb; short at = (short)((back ? 30 - y : y) * 22 / 30);
-          SetRect(&thumb, 133, 12 + at, 139, 22 + at); PaintRect(&thumb); }
-        break; }
+    RGBForeColor(&black);
+    for (i = 0; i < streaks; i++) {
+        short line = v + (streaks == 1 ? 7 : 3 + i * 4);
+        short length = streaks == 1 ? 4 : 9 - (i == 1 ? 0 : 3);
+        MoveTo(h - 4 - length, line);
+        Line(length - 1, 0);
     }
 }
 
-static void Animate(void)
+/* A small window with a scroll bar, and chevrons for how fast it goes. */
+static void ScrollIcon(short h, short v, int chevrons)
 {
-    CGrafPtr port;
-    GDHandle device;
-    Rect local;
-    SetRect(&local, 0, 0, 200, 180);
-    SetPort(gWindow);
-    if (!gBuffer) return;
-    GetGWorld(&port, &device);
-    SetGWorld(gBuffer, NULL);
-    (void)LockPixels(GetGWorldPixMap(gBuffer));
-    PaintScene();
-    SetGWorld(port, device);
-    {   /* CopyBits tints with the port's colours: the theme's grey background must not reach the picture */
-        RGBColor white = { 0xFFFF, 0xFFFF, 0xFFFF }, black = { 0, 0, 0 }, back;
-        GetBackColor(&back);
-        RGBForeColor(&black);
-        RGBBackColor(&white);
-        CopyBits((BitMap *)*GetGWorldPixMap(gBuffer), &gWindow->portBits, &local, &kPreview, srcCopy, NULL);
-        RGBBackColor(&back);
+    RGBColor white = { 0xFFFF, 0xFFFF, 0xFFFF }, grey = { 0xAAAA, 0xAAAA, 0xAAAA },
+             black = { 0, 0, 0 }, blue = { 0x6666, 0x6666, 0xCCCC };
+    Rect r;
+    int i;
+    SetRect(&r, h, v, h + 20, v + 20);
+    RGBForeColor(&white); PaintRect(&r);
+    RGBForeColor(&black); FrameRect(&r);
+    SetRect(&r, h + 13, v, h + 20, v + 20);
+    RGBForeColor(&grey); PaintRect(&r);
+    RGBForeColor(&black); FrameRect(&r);
+    SetRect(&r, h + 14, v + 4, h + 19, v + 11);
+    RGBForeColor(&blue); PaintRect(&r);
+    RGBForeColor(&black);
+    for (i = 0; i < chevrons; i++) {
+        short top = v + (chevrons == 1 ? 8 : 4 + i * 5);
+        MoveTo(h + 3, top); Line(3, 3); Line(3, -3);
+        MoveTo(h + 3, top + 1); Line(3, 3); Line(3, -3);
     }
-    UnlockPixels(GetGWorldPixMap(gBuffer));
 }
 
 /* ---- the window ---- */
+
+static void Separator(short top, short left, short bottom, short right)
+{
+    Rect r;
+    SetRect(&r, left, top, right, bottom);
+    (void)DrawThemeSeparator(&r, kThemeStateActive);
+}
+
+static void Ends(short left)
+{
+    TextFont(applFont); TextSize(10);
+    Text(left + 18, 86, "Slow");
+    Text(left + 172, 86, "Fast");
+}
 
 static void Draw(void)
 {
     SetPort(gWindow);
     EraseRect(&gWindow->portRect);
-    TextFont(0); TextSize(12);
+    TextFont(systemFont); TextSize(12);
     if (!gLive) {
-        Text(20, 40, "Trackpad Driver is not loaded.");
-        Text(20, 60, "Put it in the Extensions folder and restart.");
+        Centered(kColumn, 70, "Trackpad Driver is not loaded.");
+        TextFont(applFont); TextSize(10);
+        Centered(kColumn, 90, "Put it in Extensions and restart.");
         return;
     }
-    Text(20, 28, "Tracking speed");
-    TextFont(1); TextSize(9);
-    Text(20, 68, "Slow"); Text(208, 68, "Fast");
-    TextFont(0); TextSize(12);
-    Text(20, 80, "Scrolling speed");
-    TextFont(1); TextSize(9);
-    Text(20, 120, "Slow"); Text(208, 120, "Fast");
+    Centered(kColumn / 2, 20, "Tracking Speed");
+    Centered(kColumn + kColumn / 2, 20, "Scrolling Speed");
+    Pointer(26, 29, 1);
+    Pointer(176, 29, 3);
+    ScrollIcon(kColumn + 18, 26, 1);
+    ScrollIcon(kColumn + 174, 26, 3);
+    Ends(0);
+    Ends(kColumn);
+    Separator(96, 10, 98, kWidth - 10);
+    Separator(10, kColumn - 1, 88, kColumn + 1);
     DrawControls(gWindow);
-    Animate();
 }
 
 static void MakeControls(void)
@@ -299,36 +251,18 @@ static void Click(Point where, short modifiers)
         SetControlValue(c, !GetControlValue(c));
         *Field(i) = GetControlValue(c);
     }
-    gAnim = kItems[i].anim;
     Enable();
     Apply();
     SavePrefs();
 }
 
-/* The picture follows the setting under the pointer. */
-static void Hover(void)
-{
-    Point p;
-    int i, anim = gAnim;
-    SetPort(gWindow);
-    GetMouse(&p);
-    for (i = 0; i < cCount; i++) {
-        Rect r;
-        SetRect(&r, kItems[i].left, kItems[i].top - (i <= cScrollSpeed ? 20 : 0), kItems[i].right, kItems[i].bottom);
-        if (PtInRect(p, &r)) anim = kItems[i].anim;
-    }
-    if (anim == kScroll && gPrefs.invert) anim = kScrollBack;
-    if (anim != gAnim) { gAnim = anim; gFrame = 0; }
-}
-
 int main(void)
 {
     EventRecord e;
-    Rect r, buffer;
+    Rect r;
     MenuHandle apple, file;
     Boolean done = false;
     long value = 0;
-    unsigned long last = 0;
 
     InitGraf(&qd.thePort);
     InitFonts();
@@ -354,18 +288,16 @@ int main(void)
     if (Gestalt(kTpSelector, &value) == noErr && value != 0 && ((TpBlock *)value)->magic == kTpMagic)
         gDrv = (TpBlock *)value;
 
-    SetRect(&r, 60, 60, 528, 316);
-    gWindow = NewCWindow(NULL, &r, "\pTrackpad Gestures", false, noGrowDocProc, (WindowPtr)-1L, true, 0);
+    SetRect(&r, 60, 60, 60 + kWidth, 60 + kHeight);
+    gWindow = NewCWindow(NULL, &r, "\pTrackpad", false, kWindowDocumentProc, (WindowPtr)-1L, true, 0);
     SetPort(gWindow);
     (void)SetThemeWindowBackground(gWindow, kThemeBrushModelessDialogBackgroundActive, false);
-    SetRect(&buffer, 0, 0, 200, 180);
-    if (NewGWorld(&gBuffer, 0, &buffer, NULL, NULL, 0) != noErr) gBuffer = 0;
     MakeControls();
     ShowWindow(gWindow);
 
     while (!done) {
         long menu = 0;
-        if (WaitNextEvent(everyEvent, &e, 5, NULL)) {
+        if (WaitNextEvent(everyEvent, &e, 30, NULL)) {
             switch (e.what) {
             case updateEvt:
                 BeginUpdate(gWindow);
@@ -382,17 +314,12 @@ int main(void)
                 else if (part == inContent && hit == gWindow) Click(e.where, e.modifiers);
                 else if (part == inDrag) DragWindow(hit, e.where, &qd.screenBits.bounds);
                 else if (part == inGoAway && TrackGoAway(hit, e.where)) done = true;
+                else if (part == inCollapseBox && TrackBox(hit, e.where, part)) (void)CollapseWindow(hit, true);
                 break; }
             }
         }
         if ((menu >> 16) == 129) done = true;
         if (menu) HiliteMenu(0);
-        if (gLive && FrontWindow() == gWindow && TickCount() - last >= 4) {
-            last = TickCount();
-            Hover();
-            gFrame++;
-            Animate();
-        }
     }
     return 0;
 }

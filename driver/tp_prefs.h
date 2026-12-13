@@ -5,7 +5,7 @@
 
 #define kTpPrefsSelector 'TPcf'                 /* the driver's live TpPrefs */
 #define kTpPrefsMagic    0x54504631UL           /* 'TPF1' */
-#define kTpPrefsFile     "\pTrackpad Gestures Prefs"
+#define kTpPrefsFile     "\pTrackpad Driver Prefs"
 
 typedef struct {
     UInt32 magic;

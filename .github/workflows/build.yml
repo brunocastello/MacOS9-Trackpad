@@ -54,7 +54,9 @@ jobs:
           ls -l out
           # the names the files get on the Mac
           sudo chown -R "$(id -u)" out
-          python3 -I tools/mbname.py out/TrackpadGestures.bin out/TrackpadGestures.bin "Trackpad Gestures"
+          mv out/TrackpadGestures.bin out/Trackpad.bin
+          python3 -I tools/mbname.py out/Trackpad.bin out/Trackpad.bin "Trackpad" --custom-icon
+          python3 -I tools/mbname.py out/TrackpadDriver.bin out/TrackpadDriver.bin "Trackpad Driver" --custom-icon
 
       # MacBinary file: decode with StuffIt Expander on Mac OS 9.
       - uses: actions/upload-artifact@v4

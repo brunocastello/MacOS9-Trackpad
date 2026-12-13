@@ -17,9 +17,10 @@ if(REZ_INCLUDE_PATH)
     set(REZ_INCLUDE_FLAG -I${REZ_INCLUDE_PATH})
 endif()
 add_custom_command(OUTPUT "Trackpad Driver.bin"
-    COMMAND ${REZ} ${REZ_FLAGS} ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r ${REZ_INCLUDE_FLAG}
+    COMMAND ${REZ} ${REZ_FLAGS} ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r
+            ${CMAKE_CURRENT_SOURCE_DIR}/panel/icon.r ${REZ_INCLUDE_FLAG}
             -o "Trackpad Driver" --cc "Trackpad Driver.bin" -t "ndrv" -c "usbd" --data TrackpadDriver.pef
-    DEPENDS TrackpadDriver.pef ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r
+    DEPENDS TrackpadDriver.pef ${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.r ${CMAKE_CURRENT_SOURCE_DIR}/panel/icon.r
     VERBATIM)
 add_custom_target(TrackpadDriver ALL DEPENDS "Trackpad Driver.bin")
 
@@ -27,6 +28,6 @@ add_application(TrackpadLog driver/logger.c TYPE "APPL" CREATOR "TPlg")
 target_link_libraries(TrackpadLog /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o)
 
 # ---- the control panel (file type 'APPC', for the Control Panels folder) ----
-add_application(TrackpadGestures panel/panel.c TYPE "APPC" CREATOR "TPcp")
+add_application(TrackpadGestures panel/panel.c panel/icon.r TYPE "APPC" CREATOR "TPcp")
 target_include_directories(TrackpadGestures PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/driver)
 target_link_libraries(TrackpadGestures /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o AppearanceLib)
