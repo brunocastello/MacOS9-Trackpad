@@ -22,9 +22,12 @@
 #define TPM_TAPMOVE  48         /* position units a tapping finger may wander */
 #define TPM_TAPMAX2  30         /* two fingers land and lift further apart in time (250 ms) */
 #define TPM_CLICK    8          /* reports the button stays down for a tap */
-#define TPM_SCROLLWAIT 32       /* reports two fingers must rest before they can scroll: longer than a tap */
-#define TPM_SCROLLGO 40         /* position units of travel that start a scroll */
-#define TPM_LINE     24         /* position units per line scrolled */
+#define TPM_SCROLLGO 64         /* position units of travel that start a scroll at once... */
+#define TPM_SCROLLGO2 32        /* ...or after the tap window, when it can no longer be a tap */
+#define TPM_GAP      12         /* reports a second finger may go unseen before the scroll forgets it */
+#define TPM_JUMP     48         /* more than this in one report is not finger movement */
+#define TPM_FAST     8          /* movement per report above this counts double */
+#define TPM_LINE     8          /* position units per scroll tick */
 
 typedef struct {
     int started, frame, touching, have, age, fingers;
@@ -38,21 +41,41 @@ typedef struct {
     long tapX, tapY;
     int scroll, scrolling, twoAge;      /* scroll: lines this report, positive = fingers moved down */
     long scrollFilt, scrollRef, travel;
+    int scrollFingers, gap;
 } TpMotion;
 
+/* Two fingers moving up or down. The movement is counted from the start, so a quick swipe is not lost,
+ * and once scrolling it goes on until every finger is lifted. */
 static void TpScroll(TpMotion *m, long y, int button)
 {
+    long step, go;
+
     m->scroll = 0;
-    if (!m->touching) { m->scrolling = 0; m->twoAge = 0; m->travel = 0; return; }
-    if (m->fingers != 2 || button) { m->twoAge = 0; if (!m->scrolling) m->travel = 0; return; }
-    if (m->twoAge == 0) m->scrollFilt = m->scrollRef = y;
-    if (m->twoAge <= TPM_SCROLLWAIT) m->twoAge++;
-    m->scrollFilt = (3 * m->scrollFilt + y) / 4;
-    if (m->twoAge <= TPM_SCROLLWAIT) { m->scrollRef = m->scrollFilt; return; }
-    m->travel += m->scrollFilt - m->scrollRef;
+    if (!m->touching || button) {
+        m->scrolling = m->twoAge = m->scrollFingers = 0;
+        m->travel = 0;
+        return;
+    }
+    if (m->fingers == 2) m->gap = 0;
+    else if (!m->scrolling) {
+        if (m->twoAge && ++m->gap > TPM_GAP) { m->twoAge = 0; m->travel = 0; }
+        m->scrollFingers = 0;
+        return;
+    }
+    if (m->twoAge <= TPM_TAPMAX2) m->twoAge++;
+    if (m->fingers != m->scrollFingers) {           /* the centre jumps when a finger comes or goes */
+        m->scrollFingers = m->fingers;
+        m->scrollFilt = m->scrollRef = y;
+        return;
+    }
+    m->scrollFilt = (m->scrollFilt + y) / 2;
+    step = m->scrollFilt - m->scrollRef;
     m->scrollRef = m->scrollFilt;
-    if (!m->scrolling && (m->travel > TPM_SCROLLGO * TPM_SUB || m->travel < -TPM_SCROLLGO * TPM_SUB))
-        m->scrolling = 1;
+    if (m->twoAge <= TPM_SETTLE || step > TPM_JUMP * TPM_SUB || step < -TPM_JUMP * TPM_SUB) return;
+    if (step > TPM_FAST * TPM_SUB || step < -TPM_FAST * TPM_SUB) step *= 2;
+    m->travel += step;
+    go = (long)(m->twoAge > TPM_TAPMAX2 ? TPM_SCROLLGO2 : TPM_SCROLLGO) * TPM_SUB;
+    if (!m->scrolling && (m->travel > go || m->travel < -go)) m->scrolling = 1;
     if (!m->scrolling) return;
     m->scroll = (int)(m->travel / (TPM_LINE * TPM_SUB));
     m->travel -= (long)m->scroll * TPM_LINE * TPM_SUB;
@@ -150,7 +173,7 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
             if (x - m->tapX > limit || m->tapX - x > limit || y - m->tapY > limit || m->tapY - y > limit)
                 m->tapBad = 1;
         }
-    } else if (was && !m->tapBad && m->tapFrames >= 2 &&
+    } else if (was && !m->tapBad && !m->scrolling && m->tapFrames >= 2 &&
                m->tapFrames <= (m->tapFingers > 1 ? TPM_TAPMAX2 : TPM_TAPMAX)) {
         m->click = TPM_CLICK;
         m->clickRight = m->tapFingers > 1;

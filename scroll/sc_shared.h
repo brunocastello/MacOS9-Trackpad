@@ -2,8 +2,8 @@
 #ifndef SC_SHARED_H
 #define SC_SHARED_H
 
-#define kScSelector 'TPs4'
-#define kScMagic    0x53435034UL        /* 'SCP4' */
+#define kScSelector 'TPs5'
+#define kScMagic    0x53435035UL        /* 'SCP5' */
 
 /* The ways of making an application scroll, chosen in Trackpad Scroll to find the one that works. */
 enum { kScRewrite = 1, kScPost = 2, kScDirect = 3, kScMethods = 4 };
@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
     unsigned long          magic;
     volatile unsigned long method;
+    volatile unsigned long speed;       /* lines per 8 ticks of the driver */
     volatile unsigned long events;      /* event loop passes seen */
     volatile unsigned long driver;      /* the driver's block was found */
     volatile unsigned long tracks, otherTracks, learned;    /* TrackControl calls; procedures learned */

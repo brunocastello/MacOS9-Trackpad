@@ -25,7 +25,7 @@
 #define kApps          8
 #define kUpPart        20
 #define kDownPart      21
-#define kMaxLines      8
+#define kMaxLines      16
 
 typedef pascal short (*TrackProc)(ControlHandle, Point, void *);
 typedef pascal void (*ActionProc)(ControlHandle, short);
@@ -34,7 +34,7 @@ static ScBlock        gSc;
 unsigned long         gOldGNE;
 static unsigned long  gOldTrack;
 static TpScrollBlock *gDrv;
-static long           gSeen;
+static long           gSeen, gRest;     /* gRest: eighths of a line not yet scrolled */
 static ControlHandle  gFake;            /* the bar whose made-up click is on its way */
 static short          gFakePart;
 static long           gFakeLines;
@@ -205,6 +205,10 @@ long TPLook(EventRecord *ev)
     if (Button()) { gSeen += pending; return 0; }
 
     gSeen += pending;
+    gRest += pending * (long)gSc.speed;
+    pending = gRest / 8;
+    gRest -= pending * 8;
+    if (pending == 0) return 0;
     part = pending > 0 ? kDownPart : kUpPart;
     if (pending < 0) pending = -pending;
     if (pending > kMaxLines) pending = kMaxLines;
@@ -265,6 +269,7 @@ void _start(void)
 
     gSc.magic = kScMagic;
     gSc.method = kScPost;
+    gSc.speed = 4;
     gOldStill = (unsigned long)NGetTrapAddress(kStillDown, ToolTrap);
     gOldTrack = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
     if (NewGestaltValue(kScSelector, (long)&gSc) != noErr) return;

@@ -67,6 +67,27 @@ int main(void)
             if ((dir == 0 && lines != 0) || (dir > 0 && lines < 4) || (dir < 0 && lines > -4)) bad++;
         }
     }
+    /* a quick swipe must scroll at once and not click; so must one where a finger flickers */
+    {
+        int flicker, k, i0, frac, pos;
+        for (flicker = 0; flicker <= 1; flicker++) {
+            static TpMotion s; int ticks = 0, clicks = 0; memset(&s, 0, sizeof s);
+            frame(r, -1, -1, 0); TpMotionFrame(&s, r, &dx, &dy);
+            for (k = 0; k < 60; k++) {
+                frame(r, -1, -1, 0);
+                if (k < 26) {                                       /* about 210 ms on the pad */
+                    pos = 256 * 1 + k * 56; i0 = pos >> 8; frac = pos & 255;
+                    r[5 * 1 + 2] = 75;
+                    if (!(flicker && k % 7 == 6)) r[5 * 4 + 2] = 75;
+                    r[1 + 5 * i0] = 40 + 35 * (256 - frac) / 256; r[1 + 5 * (i0 + 1)] = 40 + 35 * frac / 256;
+                }
+                TpMotionFrame(&s, r, &dx, &dy);
+                ticks += s.scroll; clicks += s.click > 0;
+            }
+            printf("quick swipe%s: ticks %d, clicks %d\n", flicker ? " with a flickering finger" : "", ticks, clicks);
+            if (ticks < (flicker ? 15 : 30) || clicks) bad++;
+        }
+    }
     printf("half a second later: remembered %d; wrong finger counts: %d\n", m.twoRecently > 0, bad);
     return bad != 0;
 }

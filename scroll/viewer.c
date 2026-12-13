@@ -32,7 +32,7 @@ static void Field(const char *name, long v) { Put(name); Num(v); }
 
 static void Totals(void)
 {
-    Field("method ", gB->method); Field("   driver ", gB->driver); Field("   events ", gB->events);
+    Field("speed ", gB->speed); Field("   method ", gB->method); Field("   driver ", gB->driver); Field("   events ", gB->events);
     Field("   TrackControl ", gB->tracks); Field("   other ", gB->otherTracks); Field("   learned ", gB->learned);
     Field("   value ", gB->value);
 }
@@ -47,6 +47,15 @@ static void Counts(int m)
 
 static void Show(short *y) { *y += 13; MoveTo(10, *y); DrawText(gLine, 0, gLen); gLen = 0; }
 
+static const unsigned long kSpeeds[5] = { 2, 3, 4, 6, 10 };
+
+static int SpeedNumber(void)
+{
+    int i;
+    for (i = 0; i < 5; i++) if (kSpeeds[i] == gB->speed) return i + 1;
+    return 0;
+}
+
 static void Draw(WindowPtr w)
 {
     short y = 4;
@@ -56,9 +65,8 @@ static void Draw(WindowPtr w)
     gLen = 0;
     Put(gB ? "Two-finger scrolling is ON until restart. You may quit." : gMsg); Show(&y);
     if (!gB) return;
-    Put("Ways to scroll: 1, 2, 3 (try each)    S = save to the desktop    Q = quit"); Show(&y);
-    Put("3 first needs one ordinary click on a scroll arrow in that window."); Show(&y);
-    Field("NOW USING METHOD ", gB->method); Show(&y);
+    Put("Speed: 1 slow ... 5 fast (3 normal)    S = save to the desktop    Q = quit"); Show(&y);
+    Field("SPEED NOW ", SpeedNumber()); Show(&y);
     Put(gMsg); Show(&y);
     { int m; for (m = 1; m < kScMethods; m++) { Counts(m); Show(&y); } }
     Totals(); Show(&y);
@@ -146,7 +154,7 @@ int main(void)
             } else if (e.what == keyDown) {
                 char c = e.message & charCodeMask;
                 if (c == 'q' || c == 'Q') done = true;
-                else if (gB && c >= '1' && c <= '3') { gB->method = c - '0'; Draw(w); }
+                else if (gB && c >= '1' && c <= '5') { gB->speed = kSpeeds[c - '1']; Draw(w); }
                 else if (gB && (c == 's' || c == 'S')) {
                     gMsg = Save() == noErr ? "Saved: Scroll Log, on the desktop." : "Could not write the file.";
                     Draw(w);
