@@ -65,7 +65,7 @@ static void Record(UInt32 len)
     }
 }
 
-static void Button(UInt8 down)
+static void PressButton(UInt8 down)
 {
     if (!gCursor || down == gButton) return;
     gButton = down;
@@ -82,7 +82,7 @@ static void Pointer(void)
     if (gBlk.flipX) dx = -dx;
     if (gBlk.flipY) dy = -dy;
     if (dx || dy) (void)CursorDeviceMove(gCursor, dx, dy);
-    Button(gReport[kTpReportLen - 1] & 1);
+    PressButton(gReport[kTpReportLen - 1] & 1);
 }
 
 static void Restart(void)
@@ -90,7 +90,7 @@ static void Restart(void)
     gMotion.started = 0;
     gMotion.touching = 0;
     gMotion.have = 0;
-    Button(0);
+    PressButton(0);
     gStage = kTpStReadMode;
 }
 
@@ -260,7 +260,7 @@ static void MakeCursor(void)
 static void DropCursor(void)
 {
     if (!gCursor) return;
-    Button(0);
+    PressButton(0);
     gBlk.cursor = nil;
     (void)CursorDeviceDisposeDevice(gCursor);
     gCursor = nil;
