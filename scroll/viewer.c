@@ -65,7 +65,7 @@ static void Draw(WindowPtr w)
     }
 }
 
-static OSErr Line(short ref)
+static OSErr EndLine(short ref)
 {
     long n;
     gLine[gLen++] = '\r';
@@ -89,11 +89,11 @@ static OSErr Save(void)
     if (err != noErr) return err;
     gLen = 0;
     Field("events ", gB->events); Field("  Track ", gB->trackCalls); Field("  Click ", gB->clickCalls);
-    Field("  other ", gB->otherCalls); err = Line(ref);
+    Field("  other ", gB->otherCalls); err = EndLine(ref);
     for (i = 0; i < gB->napps && i < kScApps && err == noErr; i++) {
-        RowOne(&gB->app[i]); err = Line(ref);
-        if (err == noErr) { RowTwo(&gB->app[i]); err = Line(ref); }
-        if (err == noErr) { RowThree(&gB->app[i]); err = Line(ref); }
+        RowOne(&gB->app[i]); err = EndLine(ref);
+        if (err == noErr) { RowTwo(&gB->app[i]); err = EndLine(ref); }
+        if (err == noErr) { RowThree(&gB->app[i]); err = EndLine(ref); }
     }
     gLen = 0;
     (void)FSClose(ref);
