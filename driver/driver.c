@@ -24,7 +24,8 @@ static const unsigned char kHook[] = {
 };
 #define kGNEFilter   ((volatile UInt32 *)0x29A)
 #define kApplZone    ((volatile UInt32 *)0x2AA)
-#define kHookDelay   1800              /* ticks (30 s) after loading before the filter may go in */
+#define kCurApName   ((const UInt8 *)0x910)
+#define kHookDelay   3600              /* ticks: without a Finder, the filter may go in after a minute */
 
 #define kVendorApple     0x05AC
 #define kProductTrackpad 0x030B
@@ -109,7 +110,7 @@ static void PressButton(UInt8 down, UInt8 secondary)
 
 static ScBlock *gHook;
 static UInt32   gLoadTick;
-static UInt8    gHooked;
+static UInt8    gHooked, gSystemUp;
 
 /* At system task time: the code goes to the system heap and sets itself up, but nothing calls it yet. */
 static void LoadScrolling(void)
@@ -137,10 +138,18 @@ static void LoadScrolling(void)
     if (gHook) gBlk.scrollState = 4;
 }
 
+/* Reports arrive all the time, so the Finder is noticed as soon as it runs: the system is then up. */
+static void WatchForFinder(void)
+{
+    const UInt8 *n = kCurApName;
+    if (!gSystemUp && n[0] == 6 && n[1] == 'F' && n[2] == 'i' && n[3] == 'n' && n[4] == 'd' && n[5] == 'e' && n[6] == 'r')
+        gSystemUp = 1;
+}
+
 /* At interrupt level, on the first two-finger scroll: two stores put the event filter in place. */
 static void StartScrolling(void)
 {
-    if (gHooked || !gHook || TickCount() - gLoadTick < kHookDelay) return;
+    if (gHooked || !gHook || (!gSystemUp && TickCount() - gLoadTick < kHookDelay)) return;
     *(volatile UInt32 *)gHook->oldSlot = *kGNEFilter;
     *kGNEFilter = gHook->entry;
     gHooked = 1;
@@ -152,6 +161,7 @@ static void Pointer(void)
     int dx, dy;
     TpMotionFrame(&gMotion, gReport, &dx, &dy);
     gBlk.fingers = gMotion.fingers;
+    WatchForFinder();
     if (gMotion.scroll) {
         gScroll.lines += gMotion.scroll;
         gScroll.tick = TickCount();
@@ -434,7 +444,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 1, 0, developStage, 2 } },
+    { "\pTrackpad Driver", 3, 0, { 1, 0, developStage, 3 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 
