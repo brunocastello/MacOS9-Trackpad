@@ -140,7 +140,7 @@ static short Swing(int frame, int half, short span)
 }
 
 /* Draws one frame into the current port, with the picture at 0,0. */
-static void Picture(void)
+static void PaintScene(void)
 {
     static const char *kCaption[] = {
         "Slide one finger", "Tap once", "Tap with two fingers",
@@ -229,7 +229,7 @@ static void Animate(void)
     GetGWorld(&port, &device);
     SetGWorld(gBuffer, NULL);
     (void)LockPixels(GetGWorldPixMap(gBuffer));
-    Picture();
+    PaintScene();
     SetGWorld(port, device);
     CopyBits((BitMap *)*GetGWorldPixMap(gBuffer), &gWindow->portBits, &local, &kPreview, srcCopy, NULL);
     UnlockPixels(GetGWorldPixMap(gBuffer));
@@ -378,7 +378,7 @@ int main(void)
                 break; }
             }
         }
-        if (HiWord(menu) == 129) done = true;
+        if ((menu >> 16) == 129) done = true;
         if (menu) HiliteMenu(0);
         if (gLive && FrontWindow() == gWindow && TickCount() - last >= 4) {
             last = TickCount();
