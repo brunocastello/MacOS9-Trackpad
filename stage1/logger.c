@@ -19,7 +19,7 @@ static const char *kSteps[kTpPhases] = {
     "2: one finger, slowly LEFT and RIGHT, several times",
     "3: one finger, slowly UP and DOWN, several times",
     "4: one finger, slowly in DIAGONALS",
-    "5: rest one finger, then press and release the button a few times",
+    "5: rest TWO fingers, then press and release the button a few times",
     "6: two fingers, slowly up and down"
 };
 

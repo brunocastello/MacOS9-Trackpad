@@ -110,7 +110,7 @@ static void Pointer(void)
         gClicking = tap;
         /* Secondary: a two-finger tap, or the button pressed with two fingers on the pad. */
         PressButton((UInt8)((gReport[kTpReportLen - 1] & 1) | tap),
-                    (UInt8)(tap ? gMotion.clickRight : gMotion.fingers == 2));
+                    (UInt8)(tap ? gMotion.clickRight : gMotion.twoRecently > 0));
     }
 }
 
@@ -120,6 +120,7 @@ static void Restart(void)
     gMotion.touching = 0;
     gMotion.have = 0;
     gMotion.click = 0;
+    gMotion.twoRecently = 0;
     gBlk.restarts++;
     PressButton(0, 0);
     gStage = kTpStReadMode;
@@ -324,7 +325,7 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     if (gIface == ref && !gRemoving) return noErr;
     /* First load, or the system took the device away (sleep) and is handing it back. */
     gStalls = gReinits = gDepth = 0;
-    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = 0;
+    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = gMotion.twoRecently = 0;
     gBlk.inits++;
 
     gBlk.magic = kTpMagic;
@@ -372,7 +373,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 0, 4, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 0, 5, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 

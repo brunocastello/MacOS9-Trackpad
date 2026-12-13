@@ -10,7 +10,9 @@
 #define TPM_NOISE    3          /* subtracted from every sensor; recorded idle noise is 1 */
 #define TPM_TOUCH    10         /* peak that starts a touch */
 #define TPM_HOLD     7          /* peak that keeps it */
-#define TPM_FINGER   8          /* a run of sensors at or above this is one finger */
+#define TPM_FINGER   8          /* lowest reading that can be a finger */
+#define TPM_VALLEY   6          /* a dip this deep between two rises separates two fingers */
+#define TPM_LATCH    40         /* reports (about 1/3 s) two fingers are remembered for a button press */
 #define TPM_PITCH    64         /* position units between two sensors, both axes */
 #define TPM_SUB      16         /* fixed point: sixteenths of a unit */
 #define TPM_DEAD     (2 * TPM_SUB)  /* jitter band around a resting finger */
@@ -28,6 +30,7 @@ typedef struct {
     int qi;
     int tapFrames, tapBad, click;       /* click > 0: a tap is holding the button down */
     int tapFingers, clickRight;         /* two-finger taps are the secondary click */
+    int twoRecently;                    /* counts down after two fingers were last seen */
     long tapX, tapY;
 } TpMotion;
 
@@ -46,13 +49,20 @@ static void TpAxes(const unsigned char *d, unsigned char *v)
 static long TpAxis(const int *delta, int *peak, int *fingers)
 {
     long sum = 0, weighted = 0;
-    int i, in = 0;
+    int i, up = 0, high = 0, low = 0;
     *peak = 0;
     *fingers = 0;
     for (i = 0; i < TPM_N; i++) {
         int v = delta[i];
         if (v > *peak) *peak = v;
-        if (v >= TPM_FINGER) { if (!in) (*fingers)++; in = 1; } else in = 0;
+        /* count rises: one finger rises once, two close fingers rise, dip and rise again */
+        if (up) {
+            if (v > high) high = v;
+            else if (high - v >= TPM_VALLEY) { up = 0; low = v; }
+        } else {
+            if (v < low) low = v;
+            if (v >= TPM_FINGER && v - low >= TPM_VALLEY) { (*fingers)++; up = 1; high = v; }
+        }
         if (v > TPM_NOISE) {
             sum += v - TPM_NOISE;
             weighted += (long)(v - TPM_NOISE) * i;
@@ -96,6 +106,10 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
     need = was ? TPM_HOLD : TPM_TOUCH;
     m->touching = peakX >= need && peakY >= need;
     m->fingers = m->touching ? (fx > fy ? fx : fy) : 0;
+
+    if (m->fingers >= 2) m->twoRecently = TPM_LATCH;
+    else if (!m->touching) m->twoRecently = 0;
+    else if (m->twoRecently > 0) m->twoRecently--;
 
     /* Tap to click: briefly, without wandering and without the real button. Fingers rarely land or lift
      * together, so wandering is only judged while all of them are down. */
