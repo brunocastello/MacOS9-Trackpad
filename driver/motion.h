@@ -22,6 +22,8 @@
 #define TPM_TAPMOVE  48         /* position units a tapping finger may wander */
 #define TPM_TAPMAX2  30         /* two fingers land and lift further apart in time (250 ms) */
 #define TPM_CLICK    8          /* reports the button stays down for a tap */
+#define TPM_DRAGWAIT 30         /* with tap-and-drag: reports to wait for the finger to come back */
+#define TPM_REUP     4          /* reports the button is up between the two clicks of a double tap */
 #define TPM_SCROLLGO 64         /* position units of travel that start a scroll at once... */
 #define TPM_SCROLLGO2 32        /* ...or after the tap window, when it can no longer be a tap */
 #define TPM_GAP      12         /* reports a second finger may go unseen before the scroll forgets it */
@@ -42,6 +44,9 @@ typedef struct {
     int scroll, scrolling, twoAge;      /* scroll: lines this report, positive = fingers moved down */
     long scrollFilt, scrollRef, travel;
     int scrollFingers, gap;
+    int dragOn;                         /* set by the driver: tap, touch again and move */
+    int hold, dragging, again;          /* button held after a tap; dragging; second click pending */
+    int button;                         /* what tapping wants of the button now */
 } TpMotion;
 
 /* Two fingers moving up or down. The movement is counted from the start, so a quick swipe is not lost,
@@ -175,9 +180,16 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
         }
     } else if (was && !m->tapBad && !m->scrolling && m->tapFrames >= 2 &&
                m->tapFrames <= (m->tapFingers > 1 ? TPM_TAPMAX2 : TPM_TAPMAX)) {
-        m->click = TPM_CLICK;
         m->clickRight = m->tapFingers > 1;
+        if (m->dragging) m->again = TPM_REUP + 1;   /* tap, tap: let go, then click once more */
+        else if (m->dragOn && m->tapFingers == 1) m->hold = TPM_DRAGWAIT;
+        else m->click = TPM_CLICK;
     }
+    if (m->touching && m->hold > 0) { m->dragging = 1; m->hold = 0; }   /* the finger came back */
+    if (!m->touching) m->dragging = 0;
+    if (m->hold > 0 && !(was && !m->touching)) m->hold--;
+    if (m->again > 0 && !m->dragging && --m->again == 0) m->click = TPM_CLICK;
+    m->button = m->click > 0 || m->hold > 0 || m->dragging;
 
     TpScroll(m, y, d[80] & 1);
 

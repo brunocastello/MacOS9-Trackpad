@@ -25,3 +25,8 @@ add_custom_target(TrackpadDriver ALL DEPENDS "Trackpad Driver.bin")
 
 add_application(TrackpadLog driver/logger.c TYPE "APPL" CREATOR "TPlg")
 target_link_libraries(TrackpadLog /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o)
+
+# ---- the control panel (file type 'APPC', for the Control Panels folder) ----
+add_application(TrackpadGestures panel/panel.c TYPE "APPC" CREATOR "TPcp")
+target_include_directories(TrackpadGestures PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/driver)
+target_link_libraries(TrackpadGestures /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o AppearanceLib)

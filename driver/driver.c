@@ -9,6 +9,8 @@
 #include <MacErrors.h>
 #include <Events.h>
 #include <Gestalt.h>
+#include <Files.h>
+#include <Folders.h>
 #include <Memory.h>
 #include <MixedMode.h>
 #include <CodeFragments.h>
@@ -16,6 +18,7 @@
 #include <CursorDevices.h>
 #include "tp_shared.h"
 #include "motion.h"
+#include "tp_prefs.h"
 #include "../scroll/sc_shared.h"
 
 /* The 68K scrolling code (scroll/hook.c), made into bytes by the build. */
@@ -40,6 +43,7 @@ static TpUSBCall    fpConfigureInterface, fpDeviceRequest, fpFindNextPipe, fpInt
 static TpClearStall fpClearStall;
 static TpBlock      gBlk;
 static TpScrollBlock gScroll;
+static TpPrefs       gPrefs;
 static struct { USBPB pb; UInt8 pad[128]; } gIo;    /* the USL writes past the USBPB */
 static USBInterfaceRef gIface;
 static USBPipeRef      gPipe;
@@ -159,11 +163,12 @@ static void StartScrolling(void)
 static void Pointer(void)
 {
     int dx, dy;
+    gMotion.dragOn = gPrefs.drag;
     TpMotionFrame(&gMotion, gReport, &dx, &dy);
     gBlk.fingers = gMotion.fingers;
     WatchForFinder();
-    if (gMotion.scroll) {
-        gScroll.lines += gMotion.scroll;
+    if (gMotion.scroll && gPrefs.scroll) {
+        gScroll.lines += gPrefs.invert ? -gMotion.scroll : gMotion.scroll;
         gScroll.tick = TickCount();
         StartScrolling();
     }
@@ -172,12 +177,13 @@ static void Pointer(void)
     if (gBlk.flipY) dy = -dy;
     if (dx || dy) (void)CursorDeviceMove(gCursor, dx, dy);
     {
-        UInt32 tap = (gMotion.click > 0 && !gBlk.tapOff);
+        UInt32 tap = (gMotion.button && gPrefs.tap && !gBlk.tapOff);
+        if (gMotion.click > 0 && gMotion.clickRight && !gPrefs.secondary) tap = 0;
         if (tap && !gClicking) gBlk.taps++;
         gClicking = tap;
         /* Secondary: a two-finger tap, or the button pressed with two fingers on the pad. */
         PressButton((UInt8)((gReport[kTpReportLen - 1] & 1) | tap),
-                    (UInt8)(tap ? gMotion.clickRight : gMotion.twoRecently > 0));
+                    (UInt8)(gPrefs.secondary && (tap ? gMotion.click > 0 && gMotion.clickRight : gMotion.twoRecently > 0)));
     }
 }
 
@@ -188,6 +194,7 @@ static void Restart(void)
     gMotion.have = 0;
     gMotion.click = 0;
     gMotion.twoRecently = 0;
+    gMotion.hold = gMotion.dragging = gMotion.again = gMotion.button = 0;
     gBlk.restarts++;
     PressButton(0, 0);
     gStage = kTpStReadMode;
@@ -347,6 +354,23 @@ static OSStatus LoadUSB(void)
     return err;
 }
 
+/* At system task time. Anything wrong with the file leaves the defaults. */
+static void LoadPrefs(void)
+{
+    short vRef, ref;
+    long dir, n = sizeof(TpPrefs);
+    FSSpec spec;
+    TpPrefs p;
+    gPrefs = kTpDefaults;
+    if (FindFolder(kOnSystemDisk, kPreferencesFolderType, kDontCreateFolder, &vRef, &dir) == noErr &&
+        FSMakeFSSpec(vRef, dir, kTpPrefsFile, &spec) == noErr && FSpOpenDF(&spec, fsRdPerm, &ref) == noErr) {
+        if (FSRead(ref, &n, &p) == noErr && n == sizeof(TpPrefs) && TpPrefsValid(&p)) gPrefs = p;
+        (void)FSClose(ref);
+    }
+    if (NewGestaltValue(kTpPrefsSelector, (long)&gPrefs) != noErr)
+        (void)ReplaceGestaltValue(kTpPrefsSelector, (long)&gPrefs);
+}
+
 static void MakeCursor(void)
 {
     OSErr err;
@@ -393,6 +417,7 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     /* First load, or the system took the device away (sleep) and is handing it back. */
     gStalls = gReinits = gDepth = 0;
     gMotion.started = gMotion.touching = gMotion.have = gMotion.click = gMotion.twoRecently = gMotion.scrolling = 0;
+    gMotion.hold = gMotion.dragging = gMotion.again = gMotion.button = 0;
     gBlk.inits++;
 
     gBlk.magic = kTpMagic;
@@ -406,8 +431,14 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     err = LoadUSB();
     if (err != noErr) { Fail(err); return err; }
 
+    LoadPrefs();
     MakeCursor();
+    if (gCursor) {
+        (void)CursorDeviceUnitsPerInch(gCursor, (Fixed)kTpPointerDpi[gPrefs.pointerSpeed - 1] << 16);
+        gBlk.dpi = kTpPointerDpi[gPrefs.pointerSpeed - 1];
+    }
     LoadScrolling();
+    if (gHook) gHook->speed = kTpScrollRate[gPrefs.scrollSpeed - 1];
     gIface = ref;
     gRemoving = 0;
     gStage = kTpStConfigure;
@@ -444,7 +475,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 1, 0, developStage, 3 } },
+    { "\pTrackpad Driver", 3, 0, { 1, 1, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 

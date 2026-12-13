@@ -88,6 +88,37 @@ int main(void)
             if (ticks < (flicker ? 15 : 30) || clicks) bad++;
         }
     }
+    /* tap and drag: the button sequence a finger produces, with it off and on */
+    {
+        static const struct { const char *name; const char *steps; int on, downs, heldAtEnd; } c[] = {
+            /* t = 10 reports touching still, m = 40 moving, g = 10 up, w = 60 up */
+            { "tap, drag off",            "tw",   0, 1, 0 },
+            { "tap, drag on",             "tw",   1, 1, 0 },
+            { "tap then move",            "tgmw", 1, 1, 0 },
+            { "double tap, drag on",      "tgtw", 1, 2, 0 },
+            { "double tap, drag off",     "tgtw", 0, 2, 0 },
+            { "plain move, drag on",      "mw",   1, 0, 0 }};
+        int n;
+        for (n = 0; n < 6; n++) {
+            static TpMotion s; const char *p; int downs = 0, prev = 0, movedDown = 0;
+            memset(&s, 0, sizeof s); s.dragOn = c[n].on;
+            frame(r, -1, -1, 0); TpMotionFrame(&s, r, &dx, &dy);
+            for (p = c[n].steps; *p; p++) {
+                int k, len = *p == 'm' ? 40 : *p == 'w' ? 60 : 10;
+                for (k = 0; k < len; k++) {
+                    int down = *p == 't' || *p == 'm';
+                    frame(r, down ? 2 : -1, -1, 0);
+                    if (*p == 'm') { memset(r, 40, 81); r[80] = 0; r[1 + 5 * 4] = 75; r[5 * (1 + k / 8) + 2] = 75; }
+                    TpMotionFrame(&s, r, &dx, &dy);
+                    if (s.button && !prev) downs++;
+                    if (s.button && (dx || dy)) movedDown = 1;
+                    prev = s.button;
+                }
+            }
+            printf("%s: presses %d, moved with button down %d\n", c[n].name, downs, movedDown);
+            if (downs != c[n].downs || prev || movedDown != (n == 2)) bad++;
+        }
+    }
     printf("half a second later: remembered %d; wrong finger counts: %d\n", m.twoRecently > 0, bad);
     return bad != 0;
 }

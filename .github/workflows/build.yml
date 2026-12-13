@@ -49,8 +49,12 @@ jobs:
               cmake --build /tmp/build
               cp "/tmp/build/Trackpad Driver.bin" out/TrackpadDriver.bin
               cp /tmp/build/TrackpadLog.bin out/
+              cp /tmp/build/TrackpadGestures.bin out/
             '
           ls -l out
+          # the names the files get on the Mac
+          sudo chown -R "$(id -u)" out
+          python3 -I tools/mbname.py out/TrackpadGestures.bin out/TrackpadGestures.bin "Trackpad Gestures"
 
       # MacBinary file: decode with StuffIt Expander on Mac OS 9.
       - uses: actions/upload-artifact@v4
