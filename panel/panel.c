@@ -35,26 +35,6 @@ static const struct { short top, left, bottom, right, proc; const char *title; }
     { 108, 228, 126, 416, kControlCheckBoxProc, "Two-finger scrolling" },
     { 130, 248, 148, 416, kControlCheckBoxProc, "Reverse direction" }};
 
-/* X is ink, . is white, space lets the window show through. */
-static const char *const kArrow[] = {
-    "X          ",
-    "XX         ",
-    "X.X        ",
-    "X..X       ",
-    "X...X      ",
-    "X....X     ",
-    "X.....X    ",
-    "X......X   ",
-    "X.......X  ",
-    "X........X ",
-    "X.....XXXXX",
-    "X..X..X    ",
-    "X.X X..X   ",
-    "XX  X..X   ",
-    "X    X..X  ",
-    "     X..X  ",
-    "      XX   " };
-
 static TpPrefs gPrefs;
 static TpPrefs *gLive = 0;          /* the driver's copy */
 static TpBlock *gDrv = 0;
@@ -130,53 +110,6 @@ static void Enable(void)
     HiliteControl(gControl[cDrag], gPrefs.tap ? 0 : 255);
 }
 
-/* ---- the little pictures over the sliders ---- */
-
-/* The pointer, with as many streaks behind it as it is fast. */
-static void Pointer(short h, short v, int streaks)
-{
-    RGBColor white = { 0xFFFF, 0xFFFF, 0xFFFF }, black = { 0, 0, 0 };
-    int x, y, i;
-    for (y = 0; y < 17; y++)
-        for (x = 0; kArrow[y][x]; x++)
-            if (kArrow[y][x] != ' ') {
-                Rect dot;
-                SetRect(&dot, h + x, v + y, h + x + 1, v + y + 1);
-                RGBForeColor(kArrow[y][x] == 'X' ? &black : &white);
-                PaintRect(&dot);
-            }
-    RGBForeColor(&black);
-    for (i = 0; i < streaks; i++) {
-        short line = v + (streaks == 1 ? 7 : 3 + i * 4);
-        short length = streaks == 1 ? 4 : 9 - (i == 1 ? 0 : 3);
-        MoveTo(h - 4 - length, line);
-        Line(length - 1, 0);
-    }
-}
-
-/* A small window with a scroll bar, and chevrons for how fast it goes. */
-static void ScrollIcon(short h, short v, int chevrons)
-{
-    RGBColor white = { 0xFFFF, 0xFFFF, 0xFFFF }, grey = { 0xAAAA, 0xAAAA, 0xAAAA },
-             black = { 0, 0, 0 }, blue = { 0x6666, 0x6666, 0xCCCC };
-    Rect r;
-    int i;
-    SetRect(&r, h, v, h + 20, v + 20);
-    RGBForeColor(&white); PaintRect(&r);
-    RGBForeColor(&black); FrameRect(&r);
-    SetRect(&r, h + 13, v, h + 20, v + 20);
-    RGBForeColor(&grey); PaintRect(&r);
-    RGBForeColor(&black); FrameRect(&r);
-    SetRect(&r, h + 14, v + 4, h + 19, v + 11);
-    RGBForeColor(&blue); PaintRect(&r);
-    RGBForeColor(&black);
-    for (i = 0; i < chevrons; i++) {
-        short top = v + (chevrons == 1 ? 8 : 4 + i * 5);
-        MoveTo(h + 3, top); Line(3, 3); Line(3, -3);
-        MoveTo(h + 3, top + 1); Line(3, 3); Line(3, -3);
-    }
-}
-
 /* ---- the window ---- */
 
 static void Separator(short top, short left, short bottom, short right)
@@ -206,10 +139,6 @@ static void Draw(void)
     }
     Centered(kColumn / 2, 20, "Tracking Speed");
     Centered(kColumn + kColumn / 2, 20, "Scrolling Speed");
-    Pointer(26, 29, 1);
-    Pointer(176, 29, 3);
-    ScrollIcon(kColumn + 18, 26, 1);
-    ScrollIcon(kColumn + 174, 26, 3);
     Ends(0);
     Ends(kColumn);
     Separator(96, 10, 98, kWidth - 10);
