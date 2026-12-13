@@ -1,15 +1,17 @@
-/* Two-finger scrolling for Mac OS 9. A code resource the Trackpad Scroll application loads into the
- * system heap after the system is up, never at boot; it stays until restart.
+/* Two-finger scrolling for Mac OS 9. 68K code that the trackpad driver carries, copies to the system
+ * heap and runs once; the driver puts the event filter in place later, when two fingers first scroll,
+ * so that none of this runs while the system is starting up.
  *
- * The driver counts lines. When the front application asks for an event and has nothing to do, it is
- * given a made-up click on an arrow of its front window's scroll bar. It then calls TrackControl with its
- * own scrolling procedure, which the patch here runs once per line, without any button being held.
+ * The driver counts ticks. When the front application asks for an event and has nothing to do, and the
+ * pointer is over its front window, a click on an arrow of that window's scroll bar is posted. The
+ * application then calls TrackControl with its own scrolling procedure, which the patch here runs once
+ * per line.
  * Written with the help of Claude (Anthropic). */
 #include <MacTypes.h>
 #include <MacMemory.h>
+#include <Memory.h>
 #include <Events.h>
 #include <Gestalt.h>
-#include <Memory.h>
 #include <Quickdraw.h>
 #include <MacWindows.h>
 #include <Controls.h>
@@ -19,121 +21,75 @@
 #include "sc_shared.h"
 #include "../driver/tp_shared.h"
 
-#define kGNEFilterAddr ((volatile unsigned long *)0x29A)
-#define kTrackControl  0xA968
-#define kStillDown     0xA973
-#define kApps          8
-#define kUpPart        20
-#define kDownPart      21
-#define kMaxLines      16
+#define kTrackControl 0xA968
+#define kStillDown    0xA973
+#define kMouseLoc     ((const Point *)0x830)
+#define kUpPart       20
+#define kDownPart     21
+#define kMaxLines     16
 
 typedef pascal short (*TrackProc)(ControlHandle, Point, void *);
 typedef pascal void (*ActionProc)(ControlHandle, short);
 
 static ScBlock        gSc;
-unsigned long         gOldGNE;
+unsigned long         gOldGNE, gOldStill;
+long                  gStillCount;      /* StillDown answers "yes" this many more times */
 static unsigned long  gOldTrack;
 static TpScrollBlock *gDrv;
 static long           gSeen, gRest;     /* gRest: eighths of a line not yet scrolled */
 static ControlHandle  gFake;            /* the bar whose made-up click is on its way */
 static short          gFakePart;
 static long           gFakeLines;
+static Point          gFakeLocal;
 static ProcessSerialNumber gFakeApp;
-static Point          gFakeLocal, gFakeGlobal;
-static unsigned long  gFakeMethod;
-unsigned long         gOldStill;
-long                  gStillCount;      /* StillDown answers "yes" this many more times */
-static struct { ProcessSerialNumber app; void *action; } gKnown[kApps];  /* each program's scrolling procedure */
-static int            gKnownNext;
-void TPStillDown(void);
 
 void TPGNEEntry(void);
-long TPLook(EventRecord *ev);
+void TPStillDown(void);
+void TPLook(const EventRecord *ev);
 
-/* The filter gets the event in A1 and its result in D0 and at 4(SP); TPLook returns 1 when it has
- * turned a null event into a click. */
 __asm__(
 "   .text\n"
+/* The event filter gets the event in A1; every register goes on to the previous filter unchanged. */
 "   .globl TPGNEEntry\n"
 "TPGNEEntry:\n"
 "   movem.l %d0-%d2/%a0-%a1, -(%sp)\n"
 "   move.l  %a1, -(%sp)\n"
 "   jsr     TPLook\n"
 "   addq.l  #4, %sp\n"
-"   tst.l   %d0\n"
-"   beq.s   1f\n"
-"   move.l  #1, (%sp)\n"                    /* the saved D0 */
-"   move.b  #1, 24(%sp)\n"                  /* the Boolean result */
-"1: movem.l (%sp)+, %d0-%d2/%a0-%a1\n"
+"   movem.l (%sp)+, %d0-%d2/%a0-%a1\n"
 "   tst.l   gOldGNE\n"
-"   beq.s   2f\n"
+"   beq.s   1f\n"
 "   move.l  gOldGNE, -(%sp)\n"
-"2: rts\n"
+"1: rts\n"
 /* An application may ask whether the button is still down before it tracks a click. */
 "   .globl TPStillDown\n"
 "TPStillDown:\n"
 "   tst.l   gStillCount\n"
-"   ble.s   3f\n"
+"   ble.s   2f\n"
 "   subq.l  #1, gStillCount\n"
 "   move.b  #1, 4(%sp)\n"
 "   rts\n"
-"3: move.l  gOldStill, -(%sp)\n"
+"2: move.l  gOldStill, -(%sp)\n"
 "   rts\n"
 );
 
-static void Scroll(ControlHandle c, short part, long n, void *action, unsigned long method)
-{
-    ActionProc proc;
-    if (action == (void *)-1L) action = (void *)(*c)->contrlAction;
-    if (!action || action == (void *)-1L) return;
-    proc = (ActionProc)action;
-    while (n-- > 0) { proc(c, part); gSc.by[method].lines++; }
-    gSc.value = (*c)->contrlValue;
-}
-
-static void *Known(const ProcessSerialNumber *app)
-{
-    int i;
-    for (i = 0; i < kApps; i++)
-        if (gKnown[i].action && gKnown[i].app.highLongOfPSN == app->highLongOfPSN &&
-            gKnown[i].app.lowLongOfPSN == app->lowLongOfPSN) return gKnown[i].action;
-    return 0;
-}
-
-/* A real click on an arrow shows which procedure that application scrolls with. */
-static void Learn(ControlHandle c, Point start, void *action)
-{
-    ProcessSerialNumber me;
-    short part;
-    if (!action || action == (void *)-1L) return;
-    part = TestControl(c, start);
-    if (part != kUpPart && part != kDownPart) return;
-    if (GetCurrentProcess(&me) != noErr || Known(&me)) return;
-    gKnown[gKnownNext].app = me;
-    gKnown[gKnownNext].action = action;
-    gKnownNext = (gKnownNext + 1) % kApps;
-    gSc.learned++;
-}
-
 static pascal short TPTrack(ControlHandle c, Point start, void *action)
 {
-    gSc.tracks++;
-    if (gFake) {
-        if (c == gFake || (start.h == gFakeLocal.h && start.v == gFakeLocal.v)) {
-            short part = gFakePart;
-            gFake = 0;
-            gStillCount = 0;
-            gSc.by[gFakeMethod].handled++;
-            Scroll(c, part, gFakeLines, action, gFakeMethod);
-            return part;
-        }
-        gSc.otherTracks++;
+    if (gFake && (c == gFake || (start.h == gFakeLocal.h && start.v == gFakeLocal.v))) {
+        short part = gFakePart;
+        long n = gFakeLines;
+        gFake = 0;
+        gStillCount = 0;
+        gSc.handled++;
+        if (action == (void *)-1L) action = (void *)(*c)->contrlAction;
+        if (action && action != (void *)-1L)
+            while (n-- > 0) { ((ActionProc)action)(c, part); gSc.lines++; }
+        return part;
     }
-    Learn(c, start, action);
     return ((TrackProc)gOldTrack)(c, start, action);
 }
 
-/* The front window's rightmost vertical scroll bar that can move. */
+/* The window's rightmost vertical scroll bar that can move. */
 static ControlHandle VerticalBar(WindowPeek w)
 {
     ControlHandle c, best = 0;
@@ -160,20 +116,23 @@ static Boolean ArrowPoint(ControlHandle c, short part, Point *where)
 }
 
 /* Runs inside whichever application is asking for an event. */
-long TPLook(EventRecord *ev)
+void TPLook(const EventRecord *ev)
 {
     ProcessSerialNumber front, me;
     Boolean same = false;
-    WindowPeek w;
+    WindowPtr window, under;
     ControlHandle bar;
     GrafPtr old;
     Point where, local;
+    EvQElPtr q;
     short part;
     long pending, value;
-    unsigned long method = gSc.method;
-    void *action;
 
     gSc.events++;
+    if (!gOldTrack) {                   /* noted now, after every extension has made its own patches */
+        gOldStill = (unsigned long)NGetTrapAddress(kStillDown, ToolTrap);
+        gOldTrack = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
+    }
     /* A program's patches are its own, so each application is patched from inside it. Only over the
      * original routine: the patch goes on to one saved address. */
     if ((unsigned long)NGetTrapAddress(kTrackControl, ToolTrap) == gOldTrack)
@@ -181,53 +140,46 @@ long TPLook(EventRecord *ev)
     if ((unsigned long)NGetTrapAddress(kStillDown, ToolTrap) == gOldStill)
         NSetTrapAddress((UniversalProcPtr)&TPStillDown, kStillDown, ToolTrap);
 
-    if (gFake && ev->what == mouseDown && ev->where.h == gFakeGlobal.h && ev->where.v == gFakeGlobal.v)
-        gSc.by[gFakeMethod].delivered++;
-    if (ev->what != nullEvent) return 0;
-    if (GetCurrentProcess(&me) != noErr) return 0;
+    if (ev->what != nullEvent) return;
+    if (GetCurrentProcess(&me) != noErr) return;
     if (gFake && SameProcess(&me, &gFakeApp, &same) == noErr && same) {
         gFake = 0;
         gStillCount = 0;
-        gSc.by[gFakeMethod].missed++;
+        gSc.missed++;
     }
 
     if (!gDrv) {
         if (Gestalt(kTpScrollSelector, &value) != noErr || ((TpScrollBlock *)value)->magic != kTpScrollMagic)
-            return 0;
+            return;
         gDrv = (TpScrollBlock *)value;
         gSeen = gDrv->lines;
-        gSc.driver = 1;
     }
     pending = gDrv->lines - gSeen;
-    if (pending == 0) return 0;
-    if (TickCount() - gDrv->tick > 30) { gSeen += pending; return 0; }      /* stale: drop it */
-    if (GetFrontProcess(&front) != noErr || SameProcess(&me, &front, &same) != noErr || !same) return 0;
-    if (Button()) { gSeen += pending; return 0; }
-
+    if (pending == 0) return;
+    if (TickCount() - gDrv->tick > 30) { gSeen += pending; return; }        /* stale: drop it */
+    if (GetFrontProcess(&front) != noErr || SameProcess(&me, &front, &same) != noErr || !same) return;
     gSeen += pending;
+    if (Button()) return;
+
     gRest += pending * (long)gSc.speed;
     pending = gRest / 8;
     gRest -= pending * 8;
-    if (pending == 0) return 0;
+    if (pending == 0) return;
     part = pending > 0 ? kDownPart : kUpPart;
     if (pending < 0) pending = -pending;
     if (pending > kMaxLines) pending = kMaxLines;
 
-    w = (WindowPeek)FrontWindow();
-    if (!w || ((unsigned long)w & 1)) return 0;
-    bar = VerticalBar(w);
-    if (!bar) { gSc.by[method].noBar++; return 0; }
-
-    if (method == kScDirect) {                          /* no click at all: run its procedure */
-        action = Known(&me);
-        if (!action) { gSc.by[method].noAction++; return 0; }
-        Scroll(bar, part, pending, action, method);
-        return 0;
-    }
+    window = FrontWindow();
+    if (!window || ((unsigned long)window & 1)) return;
+    under = 0;
+    (void)FindWindow(*kMouseLoc, &under);
+    if (under != window) { gSc.outside++; return; }     /* scroll only what the pointer is over */
+    bar = VerticalBar((WindowPeek)window);
+    if (!bar) { gSc.noBar++; return; }
 
     GetPort(&old);
-    SetPort((GrafPtr)w);
-    if (!ArrowPoint(bar, part, &where)) { SetPort(old); gSc.by[method].noBar++; return 0; }
+    SetPort((GrafPtr)window);
+    if (!ArrowPoint(bar, part, &where)) { SetPort(old); gSc.noBar++; return; }
     local = where;
     LocalToGlobal(&where);
     SetPort(old);
@@ -236,24 +188,13 @@ long TPLook(EventRecord *ev)
     gFakePart = part;
     gFakeLines = pending;
     gFakeApp = me;
-    gFakeMethod = method;
     gFakeLocal = local;
-    gFakeGlobal = where;
     gStillCount = 3;
-    gSc.by[method].clicks++;
+    gSc.clicks++;
 
-    if (method == kScPost) {                            /* real events in the queue, moved to the arrow */
-        EvQElPtr q;
-        if (PPostEvent(mouseDown, 0, &q) == noErr) { q->evtQWhere = where; q->evtQModifiers = 0; }
-        if (PPostEvent(mouseUp, 0, &q) == noErr) { q->evtQWhere = where; q->evtQModifiers = btnState; }
-        return 0;
-    }
-    ev->what = mouseDown;                               /* this null event becomes the click */
-    ev->where = where;
-    ev->when = TickCount();
-    ev->message = 0;
-    ev->modifiers = 0;                                  /* button down, no keys */
-    return 1;
+    /* Real events in the queue, moved to the arrow. */
+    if (PPostEvent(mouseDown, 0, &q) == noErr) { q->evtQWhere = where; q->evtQModifiers = 0; }
+    if (PPostEvent(mouseUp, 0, &q) == noErr) { q->evtQWhere = where; q->evtQModifiers = btnState; }
 }
 
 void _start(void)
@@ -263,16 +204,13 @@ void _start(void)
     RETRO68_RELOCATE();
     Retro68CallConstructors();
 
-    /* The globals must be in the system heap too, or quitting the program would free them. */
+    /* The globals must be in the system heap, where the code is. */
     if ((Ptr)&gSc >= (Ptr)ApplicationZone()) return;
     if (Gestalt(kScSelector, &old) == noErr) return;
 
     gSc.magic = kScMagic;
-    gSc.method = kScPost;
     gSc.speed = 4;
-    gOldStill = (unsigned long)NGetTrapAddress(kStillDown, ToolTrap);
-    gOldTrack = (unsigned long)NGetTrapAddress(kTrackControl, ToolTrap);
-    if (NewGestaltValue(kScSelector, (long)&gSc) != noErr) return;
-    gOldGNE = *kGNEFilterAddr;
-    *kGNEFilterAddr = (unsigned long)&TPGNEEntry;
+    gSc.entry = (unsigned long)&TPGNEEntry;
+    gSc.oldSlot = (unsigned long)&gOldGNE;
+    (void)NewGestaltValue(kScSelector, (long)&gSc);
 }

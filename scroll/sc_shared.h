@@ -1,32 +1,23 @@
-/* What Trackpad Scroll's hooks report through Gestalt. 4 byte fields only. */
+/* What the scrolling code tells the driver and TrackpadLog, through Gestalt. 4 byte fields only, so
+ * the 68K code and the PowerPC code agree on the layout. */
 #ifndef SC_SHARED_H
 #define SC_SHARED_H
 
-#define kScSelector 'TPs5'
-#define kScMagic    0x53435035UL        /* 'SCP5' */
-
-/* The ways of making an application scroll, chosen in Trackpad Scroll to find the one that works. */
-enum { kScRewrite = 1, kScPost = 2, kScDirect = 3, kScMethods = 4 };
-
-typedef struct {
-    unsigned long clicks;               /* arrow clicks made up for an application */
-    unsigned long delivered;            /* ...whose mouse down was seen reaching it */
-    unsigned long handled;              /* ...that reached TrackControl */
-    unsigned long missed;               /* ...that did not */
-    unsigned long lines;                /* calls to the scrolling procedure */
-    unsigned long noBar;                /* no usable scroll bar in the front window */
-    unsigned long noAction;             /* method 3: its procedure not learned yet */
-} ScCounts;
+#define kScSelector 'TPs6'
+#define kScMagic    0x53435036UL        /* 'SCP6' */
 
 typedef struct {
     unsigned long          magic;
-    volatile unsigned long method;
+    unsigned long          entry;       /* the event filter, to be put in the low-memory vector */
+    unsigned long          oldSlot;     /* where the previous filter's address must be saved */
     volatile unsigned long speed;       /* lines per 8 ticks of the driver */
     volatile unsigned long events;      /* event loop passes seen */
-    volatile unsigned long driver;      /* the driver's block was found */
-    volatile unsigned long tracks, otherTracks, learned;    /* TrackControl calls; procedures learned */
-    volatile          long value;       /* of the last bar scrolled, afterwards */
-    ScCounts               by[kScMethods];
+    volatile unsigned long clicks;      /* arrow clicks made up for an application */
+    volatile unsigned long handled;     /* ...that reached TrackControl */
+    volatile unsigned long missed;      /* ...that did not */
+    volatile unsigned long lines;       /* calls to a scrolling procedure */
+    volatile unsigned long outside;     /* pointer not over the front window */
+    volatile unsigned long noBar;       /* no usable scroll bar there */
 } ScBlock;
 
 #endif

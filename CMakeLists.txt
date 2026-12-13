@@ -3,7 +3,9 @@ project(TrackpadSpeed C)
 set(CMAKE_C_STANDARD 99)
 add_compile_options(-Wno-multichar -Wall)
 # ---- the USB class driver (file type 'ndrv', creator 'usbd', for the Extensions folder) ----
+# hook_blob.inc, the 68K scrolling code as bytes, is made by the build before this is configured
 add_library(TrackpadDriverLib SHARED driver/driver.c)
+target_include_directories(TrackpadDriverLib PRIVATE ${HOOK_DIR})
 set_target_properties(TrackpadDriverLib PROPERTIES
     LINK_FLAGS "-Wl,-bE:${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.exp"
     LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver/driver.exp")

@@ -14,7 +14,7 @@ itself.
 | Part | What it does |
 |---|---|
 | `driver/` | "Trackpad Driver", for the Extensions folder: pointer, button, tap to click, two-finger secondary (Control) click. `TrackpadLog` shows and tunes it. |
-| `scroll/` | "TrackpadScroll", an application that turns on two-finger scrolling until restart. Experimental. |
+| `scroll/` | Two-finger vertical scrolling of the window under the pointer. 68K code the driver carries and switches on at the first two-finger swipe. Experimental. |
 | `tests/` | Checks of the motion code that run on any computer: `cc -Idriver tests/motion_test.c`. |
 
 Builds run on GitHub Actions with Retro68 (`.github/workflows/build.yml`).

@@ -13,6 +13,7 @@
 #include <Script.h>
 #include <CursorDevices.h>
 #include "tp_shared.h"
+#include "../scroll/sc_shared.h"
 
 static const char *kSteps[kTpPhases] = {
     "1: do not touch the trackpad",
@@ -70,6 +71,21 @@ static void PowerLine(void)
     Put("  restarts "); PutNum(gB->restarts); Put("  short reports "); PutNum(gB->shortReports);
 }
 
+static void ScrollLine(void)
+{
+    long value = 0;
+    const ScBlock *s;
+    if (Gestalt(kScSelector, &value) != noErr || ((const ScBlock *)value)->magic != kScMagic) {
+        Put("scrolling: not loaded");
+        return;
+    }
+    s = (const ScBlock *)value;
+    Put("scroll: events "); PutNum(s->events); Put("  clicks "); PutNum(s->clicks);
+    Put("  handled "); PutNum(s->handled); Put("  missed "); PutNum(s->missed);
+    Put("  lines "); PutNum(s->lines); Put("  outside "); PutNum(s->outside);
+    Put("  no bar "); PutNum(s->noBar);
+}
+
 static void Draw(WindowPtr w)
 {
     short y = 8;
@@ -98,6 +114,7 @@ static void Draw(WindowPtr w)
     Put("T = tap to click: "); Put(gB->tapOff ? "OFF" : "ON"); Put("   taps "); PutNum(gB->taps);
     Put("   right clicks "); PutNum(gB->rightClicks); Show(&y);
     PowerLine(); Show(&y);
+    ScrollLine(); Show(&y);
     y += 16;
     if (gStep < kTpPhases) {
         Put("Step "); Put(kSteps[gStep]); Show(&y);
@@ -142,6 +159,7 @@ static OSErr Save(void)
     gLen = 0;
     Summary(); err = Flush(ref);
     PowerLine(); if (err == noErr) err = Flush(ref);
+    ScrollLine(); if (err == noErr) err = Flush(ref);
     Put("lastErr "); PutNum(gB->lastErr); Put(" errStage "); PutNum(gB->errStage);
     Put(" iface "); PutNum(gB->ifaceNum); if (err == noErr) err = Flush(ref);
     Put("modeBefore "); PutHex(gB->modeBefore, 8); Put(" modeAfter "); PutHex(gB->modeAfter, 8);

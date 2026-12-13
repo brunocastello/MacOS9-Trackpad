@@ -38,14 +38,17 @@ jobs:
             -e INTERFACESFILE=/tmp/mpw/MPW-GM.img.bin \
             "$RETRO68_IMAGE" bash -euxc '
               tc=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake
-              cmake -S . -B /tmp/build -DCMAKE_TOOLCHAIN_FILE="$tc"
-              cmake --build /tmp/build
-              cp "/tmp/build/Trackpad Driver.bin" out/TrackpadDriver.bin
-              cp /tmp/build/TrackpadLog.bin out/
+              # first the 68K scrolling code, turned into bytes for the driver to carry
               tc68=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake
               cmake -S scroll -B /tmp/build68 -DCMAKE_TOOLCHAIN_FILE="$tc68"
               cmake --build /tmp/build68
-              cp /tmp/build68/TrackpadScroll.bin out/
+              mkdir -p /tmp/gen
+              od -An -v -tx1 /tmp/build68/ScrollHook.flt | sed "s/ *\([0-9a-f][0-9a-f]\)/0x\1,/g" > /tmp/gen/hook_blob.inc
+              test -s /tmp/gen/hook_blob.inc
+              cmake -S . -B /tmp/build -DCMAKE_TOOLCHAIN_FILE="$tc" -DHOOK_DIR=/tmp/gen
+              cmake --build /tmp/build
+              cp "/tmp/build/Trackpad Driver.bin" out/TrackpadDriver.bin
+              cp /tmp/build/TrackpadLog.bin out/
             '
           ls -l out
 

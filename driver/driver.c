@@ -9,11 +9,21 @@
 #include <MacErrors.h>
 #include <Events.h>
 #include <Gestalt.h>
+#include <Memory.h>
+#include <MixedMode.h>
 #include <CodeFragments.h>
 #include <USB.h>
 #include <CursorDevices.h>
 #include "tp_shared.h"
 #include "motion.h"
+#include "../scroll/sc_shared.h"
+
+/* The 68K scrolling code (scroll/hook.c), made into bytes by the build. */
+static const unsigned char kHook[] = {
+#include "hook_blob.inc"
+};
+#define kGNEFilter   ((volatile UInt32 *)0x29A)
+#define kHookDelay   1800              /* ticks (30 s) after loading before the filter may go in */
 
 #define kVendorApple     0x05AC
 #define kProductTrackpad 0x030B
@@ -96,6 +106,34 @@ static void PressButton(UInt8 down, UInt8 secondary)
     }
 }
 
+static ScBlock *gHook;
+static UInt32   gLoadTick;
+static UInt8    gHooked;
+
+/* At system task time: the code goes to the system heap and sets itself up, but nothing calls it yet. */
+static void LoadScrolling(void)
+{
+    Ptr code;
+    long value;
+    if (gLoadTick) return;
+    gLoadTick = TickCount();
+    code = NewPtrSys(sizeof(kHook));
+    if (!code) return;
+    BlockMove(kHook, code, sizeof(kHook));              /* BlockMove, so the caches are flushed */
+    (void)CallUniversalProc((UniversalProcPtr)code, 0); /* 68K code, no arguments, no result */
+    if (Gestalt(kScSelector, &value) == noErr && ((ScBlock *)value)->magic == kScMagic)
+        gHook = (ScBlock *)value;
+}
+
+/* At interrupt level, on the first two-finger scroll: two stores put the event filter in place. */
+static void StartScrolling(void)
+{
+    if (gHooked || !gHook || TickCount() - gLoadTick < kHookDelay) return;
+    *(volatile UInt32 *)gHook->oldSlot = *kGNEFilter;
+    *kGNEFilter = gHook->entry;
+    gHooked = 1;
+}
+
 static void Pointer(void)
 {
     int dx, dy;
@@ -104,6 +142,7 @@ static void Pointer(void)
     if (gMotion.scroll) {
         gScroll.lines += gMotion.scroll;
         gScroll.tick = TickCount();
+        StartScrolling();
     }
     if (!gCursor) return;
     if (gBlk.flipX) dx = -dx;
@@ -345,6 +384,7 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     if (err != noErr) { Fail(err); return err; }
 
     MakeCursor();
+    LoadScrolling();
     gIface = ref;
     gRemoving = 0;
     gStage = kTpStConfigure;
@@ -381,7 +421,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 0, 8, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 1, 0, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 
