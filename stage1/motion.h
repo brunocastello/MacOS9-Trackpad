@@ -11,7 +11,7 @@
 #define TPM_TOUCH    10         /* peak that starts a touch */
 #define TPM_HOLD     7          /* peak that keeps it */
 #define TPM_FINGER   8          /* lowest reading that can be a finger */
-#define TPM_VALLEY   6          /* a dip this deep between two rises separates two fingers */
+#define TPM_VALLEY   5          /* a dip this deep between two rises separates two fingers */
 #define TPM_LATCH    40         /* reports (about 1/3 s) two fingers are remembered for a button press */
 #define TPM_PITCH    64         /* position units between two sensors, both axes */
 #define TPM_SUB      16         /* fixed point: sixteenths of a unit */

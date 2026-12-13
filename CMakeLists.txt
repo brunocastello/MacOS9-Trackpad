@@ -18,11 +18,12 @@ add_custom_command(OUTPUT TrackpadDriver.pef
 if(REZ_INCLUDE_PATH)
     set(REZ_INCLUDE_FLAG -I${REZ_INCLUDE_PATH})
 endif()
-add_custom_command(OUTPUT TrackpadDriver.ndrv.bin
+add_custom_command(OUTPUT "Trackpad Driver.bin"
     COMMAND ${REZ} ${REZ_FLAGS} ${CMAKE_CURRENT_SOURCE_DIR}/stage1/driver.r ${REZ_INCLUDE_FLAG}
-            -o TrackpadDriver.ndrv --cc TrackpadDriver.ndrv.bin -t "ndrv" -c "usbd" --data TrackpadDriver.pef
-    DEPENDS TrackpadDriver.pef ${CMAKE_CURRENT_SOURCE_DIR}/stage1/driver.r)
-add_custom_target(TrackpadDriver ALL DEPENDS TrackpadDriver.ndrv.bin)
+            -o "Trackpad Driver" --cc "Trackpad Driver.bin" -t "ndrv" -c "usbd" --data TrackpadDriver.pef
+    DEPENDS TrackpadDriver.pef ${CMAKE_CURRENT_SOURCE_DIR}/stage1/driver.r
+    VERBATIM)
+add_custom_target(TrackpadDriver ALL DEPENDS "Trackpad Driver.bin")
 
 add_application(TrackpadLog stage1/logger.c TYPE "APPL" CREATOR "TPlg")
 target_link_libraries(TrackpadLog /tmp/InterfacesAndLibraries/Libraries/PPCLibraries/CursorDevicesGlue.o)
