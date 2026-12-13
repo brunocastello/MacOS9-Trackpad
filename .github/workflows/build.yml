@@ -46,7 +46,7 @@ jobs:
               cmake -S scroll -B /tmp/build68 -DCMAKE_TOOLCHAIN_FILE="$tc68"
               cmake --build /tmp/build68
               # the patched routines must keep their calling convention: show the one written in C
-              make -s -C /tmp/build68 hook.c.s && awk "/TPTrack/ && /:/ {p=1} p {print; n++} n>70 {exit}" /tmp/build68/CMakeFiles/ScrollHook.dir/hook.c.s || true
+              make -s -C /tmp/build68 hook.c.s; S=/tmp/build68/CMakeFiles/ScrollHook.dir/hook.c.s; echo ASMBEGIN; wc -l $S; grep -n -i track $S | head -40; n=$(grep -n -i "tptrack.*:" $S | head -1 | cut -d: -f1); if [ -n "$n" ]; then sed -n "$n,$((n+70))p" $S; fi; echo ASMEND
               cp /tmp/build68/TrackpadScroll.bin out/
             '
           ls -l out
