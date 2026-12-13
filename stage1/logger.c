@@ -64,6 +64,12 @@ static void SetSpeed(int i)
     if (dev && CursorDeviceUnitsPerInch(dev, (Fixed)kDpi[i] << 16) == noErr) gB->dpi = kDpi[i];
 }
 
+static void PowerLine(void)
+{
+    Put("loads "); PutNum(gB->inits); Put("  sleeps "); PutNum(gB->sleeps); Put("  wakes "); PutNum(gB->wakes);
+    Put("  restarts "); PutNum(gB->restarts); Put("  short reports "); PutNum(gB->shortReports);
+}
+
 static void Draw(WindowPtr w)
 {
     short y = 8;
@@ -89,6 +95,8 @@ static void Draw(WindowPtr w)
     if (!gB->cursor) { Put("   NO CURSOR DEVICE, error "); PutNum(gB->cursorErr); }
     Show(&y);
     Put("1 to 5 = speed (1 slow, 5 fast, 3 normal)    X / Y = invert that axis"); Show(&y);
+    Put("T = tap to click: "); Put(gB->tapOff ? "OFF" : "ON"); Put("   taps "); PutNum(gB->taps); Show(&y);
+    PowerLine(); Show(&y);
     y += 16;
     if (gStep < kTpPhases) {
         Put("Step "); Put(kSteps[gStep]); Show(&y);
@@ -132,6 +140,7 @@ static OSErr Save(void)
 
     gLen = 0;
     Summary(); err = Flush(ref);
+    PowerLine(); if (err == noErr) err = Flush(ref);
     Put("lastErr "); PutNum(gB->lastErr); Put(" errStage "); PutNum(gB->errStage);
     Put(" iface "); PutNum(gB->ifaceNum); if (err == noErr) err = Flush(ref);
     Put("modeBefore "); PutHex(gB->modeBefore, 8); Put(" modeAfter "); PutHex(gB->modeAfter, 8);
@@ -177,7 +186,7 @@ int main(void)
     if (Gestalt(kTpSelector, &value) == noErr && value != 0 && ((TpBlock *)value)->magic == kTpMagic)
         gB = (TpBlock *)value;
 
-    SetRect(&r, 20, 50, 620, 390);
+    SetRect(&r, 20, 50, 620, 450);
     w = NewWindow(NULL, &r, "\pTrackpad Log", true, noGrowDocProc, (WindowPtr)-1L, true, 0);
 
     while (!done) {
@@ -190,6 +199,7 @@ int main(void)
                 char c = e.message & charCodeMask;
                 if (c == 'q' || c == 'Q') done = true;
                 else if (gB && c >= '1' && c <= '5') SetSpeed(c - '1');
+                else if (gB && (c == 't' || c == 'T')) gB->tapOff = !gB->tapOff;
                 else if (gB && (c == 'x' || c == 'X')) gB->flipX = !gB->flipX;
                 else if (gB && (c == 'y' || c == 'Y')) gB->flipY = !gB->flipY;
                 else if (gB && c == ' ' && gStep < kTpPhases) {

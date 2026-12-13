@@ -36,6 +36,7 @@ static volatile UInt32 gRemoving, gStage, gDepth, gStalls, gReinits;
 static TpMotion        gMotion;
 static CursorDevicePtr gCursor;
 static UInt8           gButton;
+static UInt32          gClicking;
 
 static void Step(void);
 
@@ -82,7 +83,12 @@ static void Pointer(void)
     if (gBlk.flipX) dx = -dx;
     if (gBlk.flipY) dy = -dy;
     if (dx || dy) (void)CursorDeviceMove(gCursor, dx, dy);
-    PressButton(gReport[kTpReportLen - 1] & 1);
+    {
+        UInt32 tap = (gMotion.click > 0 && !gBlk.tapOff);
+        if (tap && !gClicking) gBlk.taps++;
+        gClicking = tap;
+        PressButton((UInt8)((gReport[kTpReportLen - 1] & 1) | tap));
+    }
 }
 
 static void Restart(void)
@@ -90,6 +96,8 @@ static void Restart(void)
     gMotion.started = 0;
     gMotion.touching = 0;
     gMotion.have = 0;
+    gMotion.click = 0;
+    gBlk.restarts++;
     PressButton(0);
     gStage = kTpStReadMode;
 }
@@ -135,8 +143,12 @@ static void Done(USBPB *pb)
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
             Record(n);
-            if (n == kTpReportLen) Pointer();
-            else if (n != 0 && gReinits < kMaxReinits) { gReinits++; Restart(); }  /* back in mouse mode */
+            if (n == kTpReportLen) { gReinits = 0; Pointer(); }
+            else if (n != 0 && gReinits < kMaxReinits) {          /* back in mouse mode */
+                gBlk.shortReports++;
+                gReinits++;
+                Restart();
+            }
         } else {
             gBlk.readErrors++;
             Fail(st);
@@ -286,7 +298,11 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     /* The internal keyboard is another interface of this same USB device: take the mouse one only,
      * and let the system's own driver have anything else. */
     if (iface == nil || iface->interfaceClass != 3 || iface->interfaceProtocol != 2) return paramErr;
-    if (gIface != 0) return noErr;
+    if (gIface == ref && !gRemoving) return noErr;
+    /* First load, or the system took the device away (sleep) and is handing it back. */
+    gStalls = gReinits = gDepth = 0;
+    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = 0;
+    gBlk.inits++;
 
     gBlk.magic = kTpMagic;
     gBlk.ifaceNum = num;
@@ -317,6 +333,8 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 {
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
+    if (what == kNotifySystemSleepDemand) gBlk.sleeps++;
+    if (what == kNotifySystemSleepWakeUp) gBlk.wakes++;
     /* A stopped chain has nothing in flight, so it is safe to start it again after sleep. */
     if (what == kNotifySystemSleepWakeUp && gIface != 0 && !gRemoving && gStage == kTpStStopped) {
         gStalls = 0;
@@ -331,7 +349,7 @@ USBDriverDescription TheUSBDriverDescription = {
     kCurrentUSBShimDescVers,
     { kVendorApple, kProductTrackpad, 0, 0 },
     { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
-    { "\pTrackpad Driver", 3, 0, { 0, 2, developStage, 1 } },
+    { "\pTrackpad Driver", 3, 0, { 0, 3, developStage, 1 } },
     kUSBDoNotMatchGenericDevice | kUSBProtocolMustMatch | kUSBInterfaceMatchOnly
 };
 

@@ -16,6 +16,9 @@
 #define TPM_DEAD     (2 * TPM_SUB)  /* jitter band around a resting finger */
 #define TPM_DELAY    3          /* reports held back, so the lift-off jerk is never sent */
 #define TPM_SETTLE   4          /* reports ignored while a finger lands */
+#define TPM_TAPMAX   22         /* reports: a touch this short (about 180 ms) can be a tap */
+#define TPM_TAPMOVE  48         /* position units a tapping finger may wander */
+#define TPM_CLICK    8          /* reports the button stays down for a tap */
 
 typedef struct {
     int started, frame, touching, have, age, fingers;
@@ -23,6 +26,8 @@ typedef struct {
     long filtX, filtY, anchorX, anchorY, lastX, lastY, remX, remY;
     long qx[TPM_DELAY], qy[TPM_DELAY];
     int qi;
+    int tapFrames, tapBad, click;       /* click > 0: a tap is holding the button down */
+    long tapX, tapY;
 } TpMotion;
 
 static void TpAxes(const unsigned char *d, unsigned char *v)
@@ -67,7 +72,7 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
 {
     unsigned char v[2 * TPM_N];
     int delta[2 * TPM_N];
-    int i, peakX, peakY, fx, fy, need;
+    int i, peakX, peakY, fx, fy, need, was;
     long x, y, outX = 0, outY = 0;
 
     *dx = *dy = 0;
@@ -86,9 +91,23 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
     x = TpAxis(delta, &peakX, &fx);
     y = TpAxis(delta + TPM_N, &peakY, &fy);
 
-    need = m->touching ? TPM_HOLD : TPM_TOUCH;
+    was = m->touching;
+    need = was ? TPM_HOLD : TPM_TOUCH;
     m->touching = peakX >= need && peakY >= need;
     m->fingers = m->touching ? (fx > fy ? fx : fy) : 0;
+
+    /* Tap to click: one finger, briefly, without wandering and without the real button. */
+    if (m->click > 0) m->click--;
+    if (m->touching) {
+        if (!was) { m->tapFrames = 0; m->tapBad = 0; }
+        if (m->tapFrames <= TPM_TAPMAX) m->tapFrames++;
+        if (m->fingers != 1 || (d[80] & 1)) m->tapBad = 1;
+        if (m->tapFrames <= 2) { m->tapX = x; m->tapY = y; }
+        else if (x - m->tapX > TPM_TAPMOVE * TPM_SUB || m->tapX - x > TPM_TAPMOVE * TPM_SUB ||
+                 y - m->tapY > TPM_TAPMOVE * TPM_SUB || m->tapY - y > TPM_TAPMOVE * TPM_SUB)
+            m->tapBad = 1;
+    } else if (was && !m->tapBad && m->tapFrames >= 2 && m->tapFrames <= TPM_TAPMAX)
+        m->click = TPM_CLICK;
     if (m->fingers != 1) {                                  /* nothing, or two: hold still */
         m->have = 0;
         return;
