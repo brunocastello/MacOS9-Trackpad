@@ -39,6 +39,7 @@ jobs:
             "$RETRO68_IMAGE" bash -euxc '
               tc=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake
               cmake -S . -B /tmp/build -DCMAKE_TOOLCHAIN_FILE="$tc"
+              grep -rla CursorDeviceUnitsPerInch /tmp/InterfacesAndLibraries /Retro68-build/toolchain/powerpc-apple-macos/lib 2>/dev/null | sed "s/^/FOUNDIN /" || true
               cmake --build /tmp/build
               cp /tmp/build/TrackpadSpeed.bin out/
             '
