@@ -46,7 +46,7 @@ jobs:
               cmake -S scroll -B /tmp/build68 -DCMAKE_TOOLCHAIN_FILE="$tc68"
               cmake --build /tmp/build68
               # the patched routines must keep their calling convention: show the one written in C
-              make -s -C /tmp/build68 hook.c.s && sed -n "/^TPTrack:/,/rtd\|rts\|jmp/p" /tmp/build68/CMakeFiles/ScrollHook.dir/hook.c.s || true
+              make -s -C /tmp/build68 hook.c.s && awk "/TPTrack/ && /:/ {p=1} p {print; n++} n>70 {exit}" /tmp/build68/CMakeFiles/ScrollHook.dir/hook.c.s || true
               cp /tmp/build68/TrackpadScroll.bin out/
             '
           ls -l out
