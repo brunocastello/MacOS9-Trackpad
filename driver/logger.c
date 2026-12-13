@@ -1,4 +1,4 @@
-/* Trackpad Log: guides a capture from Trackpad Driver (stage 1) and writes it to the desktop.
+/* Trackpad Log: shows what Trackpad Driver is doing and saves it to the desktop, for bug reports.
  * Written with the help of Claude (Anthropic). */
 #include <Quickdraw.h>
 #include <Fonts.h>
@@ -15,18 +15,7 @@
 #include "tp_shared.h"
 #include "../scroll/sc_shared.h"
 
-static const char *kSteps[kTpPhases] = {
-    "1: do not touch the trackpad",
-    "2: one finger, slowly LEFT and RIGHT, several times",
-    "3: one finger, slowly UP and DOWN, several times",
-    "4: one finger, slowly in DIAGONALS",
-    "5: rest TWO fingers, then press and release the button a few times",
-    "6: two fingers, slowly up and down"
-};
-
 static TpBlock *gB = 0;
-static int gStep = 0;               /* the next or current step, 0-based */
-static Boolean gRec = false;
 static char gMsg[120] = "";
 
 /* ---- a tiny line builder, so no C library is needed ---- */
@@ -116,18 +105,6 @@ static void Draw(WindowPtr w)
     PowerLine(); Show(&y);
     ScrollLine(); Show(&y);
     y += 16;
-    if (gStep < kTpPhases) {
-        Put("Step "); Put(kSteps[gStep]); Show(&y);
-        if (gRec) {
-            Put("RECORDING: "); PutNum(gB->perPhase[gStep + 1]); Put(" of "); PutNum(kTpQuota);
-            Put("   (space = finish this step)");
-        } else
-            Put("Press SPACE to start this step.");
-        Show(&y);
-    } else {
-        Put("All steps done. Press S to save."); Show(&y);
-    }
-    y += 16;
     Put("S = save the log to the desktop      Q = quit"); Show(&y);
     if (gMsg[0]) { Put(gMsg); Show(&y); }
 }
@@ -146,7 +123,6 @@ static OSErr Save(void)
     short vRef, ref;
     long dir;
     FSSpec spec;
-    UInt32 i, count;
     OSErr err = FindFolder(kOnSystemDisk, kDesktopFolderType, kDontCreateFolder, &vRef, &dir);
     if (err != noErr) return err;
     (void)FSMakeFSSpec(vRef, dir, "\pTrackpad Log", &spec);
@@ -164,14 +140,6 @@ static OSErr Save(void)
     Put(" iface "); PutNum(gB->ifaceNum); if (err == noErr) err = Flush(ref);
     Put("modeBefore "); PutHex(gB->modeBefore, 8); Put(" modeAfter "); PutHex(gB->modeAfter, 8);
     if (err == noErr) err = Flush(ref);
-    count = gB->recCount;
-    Put("records "); PutNum(count); Put("   (step tick length data)"); if (err == noErr) err = Flush(ref);
-    for (i = 0; i < count && err == noErr; i++) {
-        const TpRecord *r = &gB->rec[i];
-        PutNum(r->phase); Put(" "); PutNum(r->tick); Put(" "); PutNum(r->len); Put(" ");
-        PutHex(r->data, r->len);
-        err = Flush(ref);
-    }
     gLen = 0;
     (void)FSClose(ref);
     (void)FlushVol(NULL, vRef);
@@ -221,12 +189,8 @@ int main(void)
                 else if (gB && (c == 't' || c == 'T')) gB->tapOff = !gB->tapOff;
                 else if (gB && (c == 'x' || c == 'X')) gB->flipX = !gB->flipX;
                 else if (gB && (c == 'y' || c == 'Y')) gB->flipY = !gB->flipY;
-                else if (gB && c == ' ' && gStep < kTpPhases) {
-                    if (!gRec) { gRec = true; gB->phase = gStep + 1; Say(""); }
-                    else { gRec = false; gB->phase = 0; gStep++; }
-                } else if (gB && (c == 's' || c == 'S')) {
+                else if (gB && (c == 's' || c == 'S')) {
                     OSErr err;
-                    gRec = false; gB->phase = 0;
                     Say("Saving..."); Draw(w);
                     err = Save();
                     Say(err == noErr ? "Saved: Trackpad Log, on the desktop." : "Could not write the file.");
@@ -244,6 +208,5 @@ int main(void)
             Draw(w);
         }
     }
-    if (gB) gB->phase = 0;
     return 0;
 }

@@ -1,5 +1,5 @@
 /* Trackpad Driver, stage 2: takes the iBook G4 mid-2005 trackpad (05AC:030B), switches it to raw
- * sensor mode, turns finger position and the button into pointer movement, and records reports for tuning.
+ * sensor mode, turns finger position and the button into pointer movement and the gestures.
  *
  * Protocol facts (mode request, report size) from Linux drivers/input/mouse/appletouch.c. The shape of
  * the Mac OS USB class driver follows Apple's DDK conventions as shown by the MIT-licensed projects
@@ -67,21 +67,6 @@ static void Fail(OSStatus err)
 static void Copy(volatile UInt8 *to, const UInt8 *from, UInt32 n)
 {
     while (n--) *to++ = *from++;
-}
-
-static void Record(UInt32 len)
-{
-    UInt32 p = gBlk.phase;
-    if (p < 1 || p > kTpPhases || gBlk.perPhase[p] >= kTpQuota || gBlk.recCount >= kTpRecMax) return;
-    {
-        TpRecord *r = &gBlk.rec[gBlk.recCount];
-        r->tick = TickCount();
-        r->len = (UInt16)len;
-        r->phase = (UInt8)p;
-        Copy(r->data, gReport, kTpReportMax);
-        gBlk.recCount++;
-        gBlk.perPhase[p]++;
-    }
 }
 
 /* Mac OS 9 has no second button: its secondary click is Control-click. Events take their modifiers from
@@ -240,7 +225,6 @@ static void Done(USBPB *pb)
             gBlk.reads++;
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
-            Record(n);
             if (n == kTpReportLen) { gReinits = 0; Pointer(); }
             else if (n != 0 && gReinits < kMaxReinits) {          /* back in mouse mode */
                 gBlk.shortReports++;
