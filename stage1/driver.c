@@ -1,0 +1,282 @@
+/* Trackpad Driver, stage 1: takes the iBook G4 mid-2005 trackpad (05AC:030B), switches it to raw
+ * sensor mode and records what it sends. It does NOT move the pointer.
+ *
+ * Protocol facts (mode request, report size) from Linux drivers/input/mouse/appletouch.c. The shape of
+ * the Mac OS USB class driver follows Apple's DDK conventions as shown by the MIT-licensed projects
+ * piperamirez/lofree-flow2-os9-driver and downwithbgp/USBMIDI9.
+ * Written with the help of Claude (Anthropic). */
+#include <MacTypes.h>
+#include <MacErrors.h>
+#include <Events.h>
+#include <Gestalt.h>
+#include <CodeFragments.h>
+#include <USB.h>
+#include "tp_shared.h"
+
+#define kVendorApple     0x05AC
+#define kProductTrackpad 0x030B
+#define kMaxDepth        8
+#define kMaxStalls       20
+
+typedef OSStatus (*TpUSBCall)(USBPB *pb);
+typedef OSStatus (*TpClearStall)(USBPipeRef ref);
+
+static TpUSBCall    fpConfigureInterface, fpDeviceRequest, fpFindNextPipe, fpIntRead;
+static TpClearStall fpClearStall;
+static TpBlock      gBlk;
+static struct { USBPB pb; UInt8 pad[128]; } gIo;    /* the USL writes past the USBPB */
+static USBInterfaceRef gIface;
+static USBPipeRef      gPipe;
+static UInt8           gMode[8];
+static UInt8           gReport[kTpReportMax];
+static volatile UInt32 gRemoving, gStage, gInFlight, gToken, gDepth, gStalls;
+
+static void Step(void);
+
+static void Fail(OSStatus err)
+{
+    gBlk.lastErr = err;
+    gBlk.errStage = gStage;
+}
+
+static void Copy(volatile UInt8 *to, const UInt8 *from, UInt32 n)
+{
+    while (n--) *to++ = *from++;
+}
+
+static void Record(UInt32 len)
+{
+    UInt32 p = gBlk.phase;
+    if (p < 1 || p > kTpPhases || gBlk.perPhase[p] >= kTpQuota || gBlk.recCount >= kTpRecMax) return;
+    {
+        TpRecord *r = &gBlk.rec[gBlk.recCount];
+        r->tick = TickCount();
+        r->len = (UInt16)len;
+        r->phase = (UInt8)p;
+        Copy(r->data, gReport, kTpReportMax);
+        gBlk.recCount++;
+        gBlk.perPhase[p]++;
+    }
+}
+
+/* One completion routine for the whole chain: configure, mode switch, then reads for good. */
+static void Done(USBPB *pb)
+{
+    OSStatus st = pb->usbStatus;
+    UInt32 i;
+
+    gInFlight = 0;
+    if (gRemoving) return;
+
+    switch (gStage) {
+    case kTpStConfigure:
+        if (st != noErr) { Fail(st); gStage = kTpStStopped; break; }
+        gStage = kTpStReadMode;
+        break;
+    case kTpStReadMode:
+        if (st != noErr) { Fail(st); gStage = kTpStFindPipe; break; }
+        for (i = 0; i < 8; i++) gBlk.modeBefore[i] = gMode[i];
+        gMode[0] = 0x04;                                /* raw sensor mode */
+        gStage = kTpStWriteMode;
+        break;
+    case kTpStWriteMode:
+        if (st != noErr) { Fail(st); gStage = kTpStFindPipe; break; }
+        gStage = kTpStVerifyMode;
+        break;
+    case kTpStVerifyMode:
+        if (st != noErr) Fail(st);
+        else for (i = 0; i < 8; i++) gBlk.modeAfter[i] = gMode[i];
+        gStage = kTpStFindPipe;
+        break;
+    case kTpStFindPipe:
+        if (st != noErr) { Fail(st); gStage = kTpStStopped; break; }
+        gPipe = pb->usbReference;
+        gStage = kTpStRead;
+        break;
+    case kTpStRead:
+        if (st == noErr) {
+            UInt32 n = pb->usbActCount;
+            if (n > kTpReportMax) n = kTpReportMax;
+            gBlk.reads++;
+            gBlk.lastLen = n;
+            Copy(gBlk.last, gReport, kTpReportMax);
+            Record(n);
+        } else {
+            gBlk.readErrors++;
+            Fail(st);
+            if (st == kUSBPipeStalledError && gStalls < kMaxStalls) {
+                gStalls++;
+                (void)fpClearStall(gPipe);
+            } else
+                gStage = kTpStStopped;
+        }
+        break;
+    default:
+        gStage = kTpStStopped;
+        break;
+    }
+    Step();
+}
+
+static void Request(UInt8 type, UInt8 request)
+{
+    gIo.pb.usb.cntl.BMRequestType = type;               /* class request to the interface */
+    gIo.pb.usb.cntl.BRequest = request;
+    gIo.pb.usb.cntl.WValue = 0x0300;                    /* feature report 0 */
+    gIo.pb.usb.cntl.WIndex = 0;
+    gIo.pb.usbBuffer = gMode;
+    gIo.pb.usbReqCount = 8;
+}
+
+static void Step(void)
+{
+    OSStatus err;
+    UInt32 token;
+
+    if (gRemoving || gStage == kTpStStopped || gDepth >= kMaxDepth) return;
+    gDepth++;
+    gBlk.stage = gStage;
+
+    gIo.pb.pbVersion = kUSBCurrentPBVersion;
+    gIo.pb.pbLength = sizeof(gIo);
+    gIo.pb.usbReference = (gStage == kTpStRead) ? gPipe : gIface;
+    gIo.pb.usbCompletion = Done;
+    gIo.pb.usbStatus = noErr;
+    gIo.pb.usbBuffer = nil;
+    gIo.pb.usbReqCount = 0;
+    gIo.pb.usbActCount = 0;
+    gIo.pb.usbFlags = 0;
+    gIo.pb.usbClassType = 0;
+    gIo.pb.usbSubclass = 0;
+    gIo.pb.usbProtocol = 0;
+    gIo.pb.usbOther = 0;
+    gIo.pb.usb.cntl.WValue = 0;
+    gIo.pb.usb.cntl.WIndex = 0;
+
+    token = ++gToken;
+    gInFlight = token;
+    switch (gStage) {
+    case kTpStConfigure:
+        err = fpConfigureInterface(&gIo.pb);
+        break;
+    case kTpStReadMode:
+    case kTpStVerifyMode:
+        Request(0xA1, 1);                               /* IN, GET_REPORT */
+        err = fpDeviceRequest(&gIo.pb);
+        break;
+    case kTpStWriteMode:
+        Request(0x21, 9);                               /* OUT, SET_REPORT */
+        err = fpDeviceRequest(&gIo.pb);
+        break;
+    case kTpStFindPipe:
+        gIo.pb.usbFlags = kUSBIn;
+        gIo.pb.usbClassType = kUSBInterrupt;
+        err = fpFindNextPipe(&gIo.pb);
+        break;
+    default:
+        gIo.pb.usbBuffer = gReport;
+        gIo.pb.usbReqCount = 81;                        /* one raw report on this model */
+        err = fpIntRead(&gIo.pb);
+        break;
+    }
+
+    if (err != kUSBPending && gInFlight == token) {     /* the completion has not run */
+        if (err == noErr) {
+            gIo.pb.usbStatus = noErr;
+            Done(&gIo.pb);
+        } else {
+            gInFlight = 0;
+            Fail(err);
+            gStage = kTpStStopped;
+            gBlk.stage = kTpStStopped;
+        }
+    }
+    gDepth--;
+}
+
+static OSStatus Find(CFragConnectionID conn, ConstStr255Param name, void *out)
+{
+    CFragSymbolClass cls;
+    return FindSymbol(conn, name, (Ptr *)out, &cls);
+}
+
+static OSStatus LoadUSB(void)
+{
+    CFragConnectionID conn;
+    Ptr mainAddr;
+    Str255 why;
+    OSStatus err = GetSharedLibrary("\pUSBServicesLib", kPowerPCCFragArch, kReferenceCFrag, &conn, &mainAddr, why);
+    if (err == noErr) err = Find(conn, "\pUSBConfigureInterface", &fpConfigureInterface);
+    if (err == noErr) err = Find(conn, "\pUSBDeviceRequest", &fpDeviceRequest);
+    if (err == noErr) err = Find(conn, "\pUSBFindNextPipe", &fpFindNextPipe);
+    if (err == noErr) err = Find(conn, "\pUSBIntRead", &fpIntRead);
+    if (err == noErr) err = Find(conn, "\pUSBClearPipeStallByReference", &fpClearStall);
+    return err;
+}
+
+static OSStatus ValidateHW(USBDeviceRef device, USBDeviceDescriptorPtr desc)
+{
+#pragma unused(device, desc)
+    return noErr;
+}
+
+static OSStatus InitDevice(USBDeviceRef device, USBDeviceDescriptorPtr desc, UInt32 power)
+{
+#pragma unused(device, desc, power)
+    return noErr;
+}
+
+static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
+                              USBDeviceDescriptorPtr dev, USBInterfaceRef ref)
+{
+#pragma unused(iface, dev)
+    OSStatus err;
+    if (gIface != 0) return noErr;
+
+    gBlk.magic = kTpMagic;
+    gBlk.ifaceNum = num;
+    if (NewGestaltValue(kTpSelector, (long)&gBlk) != noErr)
+        (void)ReplaceGestaltValue(kTpSelector, (long)&gBlk);
+
+    err = LoadUSB();
+    if (err != noErr) { Fail(err); return err; }
+
+    gIface = ref;
+    gRemoving = 0;
+    gStage = kTpStConfigure;
+    Step();
+    return noErr;
+}
+
+static OSStatus Finalize(USBDeviceRef device, USBDeviceDescriptorPtr desc)
+{
+#pragma unused(device, desc)
+    gRemoving = 1;
+    gIface = 0;
+    return noErr;
+}
+
+static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
+{
+#pragma unused(pointer, refcon)
+    if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
+    return noErr;
+}
+
+USBDriverDescription TheUSBDriverDescription = {
+    kTheUSBDriverDescriptionSignature,
+    kCurrentUSBShimDescVers,
+    { kVendorApple, kProductTrackpad, 0, 0 },
+    { 0, 0, 3, 1, 2 },                                  /* HID, boot, mouse */
+    { "\pTrackpad Driver", 3, 0, { 0, 1, developStage, 1 } },
+    kUSBDoNotMatchGenericDevice | kUSBInterfaceMatchOnly
+};
+
+USBClassDriverPluginDispatchTable TheClassDriverPluginDispatchTable = {
+    kClassDriverPluginVersion,
+    ValidateHW,
+    InitDevice,
+    InitInterface,
+    Finalize,
+    Notify
+};

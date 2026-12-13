@@ -41,6 +41,8 @@ jobs:
               cmake -S . -B /tmp/build -DCMAKE_TOOLCHAIN_FILE="$tc"
               cmake --build /tmp/build
               cp /tmp/build/TrackpadSpeed.bin out/
+              cp /tmp/build/TrackpadDriver.ndrv.bin out/TrackpadDriver.bin
+              cp /tmp/build/TrackpadLog.bin out/
             '
           ls -l out
 
