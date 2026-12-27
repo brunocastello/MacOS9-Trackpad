@@ -145,9 +145,29 @@ static void StartScrolling(void)
     gBlk.scrollState = 5;
 }
 
+/* The pad measures its resting level again when it wakes, so the one remembered from before a sleep reads as fingers
+ * that never lift, and the pointer stays still. Reports come about every 8 ms; after a gap, or when the system says
+ * it woke, the level is taken again until the pad has settled. */
+#define kGapTicks   30
+#define kSettle     60                                  /* reports, about half a second */
+static volatile UInt32 gSettle;
+static UInt32 gLastTick;
+
+static void AfterSleep(void)
+{
+    UInt32 now = TickCount();
+    if (gLastTick && now - gLastTick > kGapTicks) gSettle = kSettle;
+    gLastTick = now;
+    if (!gSettle) return;
+    gSettle--;
+    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = gMotion.twoRecently = gMotion.scrolling = 0;
+    gMotion.hold = gMotion.dragging = gMotion.again = gMotion.button = 0;
+}
+
 static void Pointer(void)
 {
     int dx, dy;
+    AfterSleep();
     gMotion.dragOn = gPrefs.drag;
     TpMotionFrame(&gMotion, gReport, &dx, &dy);
     gBlk.fingers = gMotion.fingers;
@@ -444,7 +464,7 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
     if (what == kNotifySystemSleepDemand) gBlk.sleeps++;
-    if (what == kNotifySystemSleepWakeUp) gBlk.wakes++;
+    if (what == kNotifySystemSleepWakeUp) { gBlk.wakes++; gSettle = kSettle; }
     /* A stopped chain has nothing in flight, so it is safe to start it again after sleep. */
     if (what == kNotifySystemSleepWakeUp && gIface != 0 && !gRemoving && gStage == kTpStStopped) {
         gStalls = 0;
