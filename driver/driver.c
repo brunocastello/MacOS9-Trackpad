@@ -150,13 +150,13 @@ static void StartScrolling(void)
  * it woke, the level is taken again until the pad has settled. */
 #define kGapTicks   30
 #define kSettle     60                                  /* reports, about half a second */
-static volatile UInt32 gSettle;
+static volatile UInt32 gSettle, gWoke;
 static UInt32 gLastTick;
 
 static void AfterSleep(void)
 {
     UInt32 now = TickCount();
-    if (gLastTick && now - gLastTick > kGapTicks) gSettle = kSettle;
+    if (gLastTick && now - gLastTick > kGapTicks) { gSettle = kSettle; gWoke = 1; }
     gLastTick = now;
     if (!gSettle) return;
     gSettle--;
@@ -245,7 +245,11 @@ static void Done(USBPB *pb)
             gBlk.reads++;
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
-            if (n == kTpReportLen) { gReinits = 0; Pointer(); }
+            if (n == kTpReportLen) {
+                gReinits = 0;
+                Pointer();
+                if (gWoke) { gWoke = 0; gLastTick = 0; gSettle = kSettle; Restart(); }  /* raw mode, asked for again */
+            }
             else if (n != 0 && gReinits < kMaxReinits) {          /* back in mouse mode */
                 gBlk.shortReports++;
                 gReinits++;
@@ -464,7 +468,7 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
     if (what == kNotifySystemSleepDemand) gBlk.sleeps++;
-    if (what == kNotifySystemSleepWakeUp) { gBlk.wakes++; gSettle = kSettle; }
+    if (what == kNotifySystemSleepWakeUp) { gBlk.wakes++; gSettle = kSettle; gWoke = 1; }
     /* A stopped chain has nothing in flight, so it is safe to start it again after sleep. */
     if (what == kNotifySystemSleepWakeUp && gIface != 0 && !gRemoving && gStage == kTpStStopped) {
         gStalls = 0;
