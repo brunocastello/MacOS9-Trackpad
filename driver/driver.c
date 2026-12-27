@@ -16,6 +16,7 @@
 #include <CodeFragments.h>
 #include <USB.h>
 #include <CursorDevices.h>
+#include <Notification.h>
 #include "tp_shared.h"
 #include "motion.h"
 #include "tp_prefs.h"
@@ -57,6 +58,7 @@ static UInt32          gClicking;
 static UInt8           gControl;       /* we are holding Control down for a secondary click */
 
 static void Step(void);
+static Boolean CursorThere(void);
 
 static void Fail(OSStatus err)
 {
@@ -145,29 +147,9 @@ static void StartScrolling(void)
     gBlk.scrollState = 5;
 }
 
-/* The pad measures its resting level again when it wakes, so the one remembered from before a sleep reads as fingers
- * that never lift, and the pointer stays still. Reports come about every 8 ms; after a gap, or when the system says
- * it woke, the level is taken again until the pad has settled. */
-#define kGapTicks   30
-#define kSettle     60                                  /* reports, about half a second */
-static volatile UInt32 gSettle, gWoke;
-static UInt32 gLastTick;
-
-static void AfterSleep(void)
-{
-    UInt32 now = TickCount();
-    if (gLastTick && now - gLastTick > kGapTicks) { gSettle = kSettle; gWoke = 1; }
-    gLastTick = now;
-    if (!gSettle) return;
-    gSettle--;
-    gMotion.started = gMotion.touching = gMotion.have = gMotion.click = gMotion.twoRecently = gMotion.scrolling = 0;
-    gMotion.hold = gMotion.dragging = gMotion.again = gMotion.button = 0;
-}
-
 static void Pointer(void)
 {
     int dx, dy;
-    AfterSleep();
     gMotion.dragOn = gPrefs.drag;
     TpMotionFrame(&gMotion, gReport, &dx, &dy);
     gBlk.fingers = gMotion.fingers;
@@ -177,7 +159,7 @@ static void Pointer(void)
         gScroll.tick = TickCount();
         StartScrolling();
     }
-    if (!gCursor) return;
+    if (!CursorThere()) return;
     if (gBlk.flipX) dx = -dx;
     if (gBlk.flipY) dy = -dy;
     if (dx || dy) (void)CursorDeviceMove(gCursor, dx, dy);
@@ -245,11 +227,7 @@ static void Done(USBPB *pb)
             gBlk.reads++;
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
-            if (n == kTpReportLen) {
-                gReinits = 0;
-                Pointer();
-                if (gWoke) { gWoke = 0; gLastTick = 0; gSettle = kSettle; Restart(); }  /* raw mode, asked for again */
-            }
+            if (n == kTpReportLen) { gReinits = 0; Pointer(); }
             else if (n != 0 && gReinits < kMaxReinits) {          /* back in mouse mode */
                 gBlk.shortReports++;
                 gReinits++;
@@ -379,22 +357,61 @@ static void LoadPrefs(void)
         (void)ReplaceGestaltValue(kTpPrefsSelector, (long)&gPrefs);
 }
 
+/* At system task time: the system takes memory and reads a resource for it. */
 static void MakeCursor(void)
 {
+    CursorDevicePtr dev = nil;
     OSErr err;
     if (gCursor) return;
-    err = CursorDeviceNewDevice(&gCursor);
-    if (err != noErr) { gCursor = nil; gBlk.cursorErr = err; return; }
-    (void)CursorDeviceSetAcceleration(gCursor, 0x00010000);
-    (void)CursorDeviceSetButtons(gCursor, 1);
-    (void)CursorDeviceUnitsPerInch(gCursor, (Fixed)kTpDefaultDpi << 16);
-    gBlk.dpi = kTpDefaultDpi;
-    gBlk.cursor = gCursor;
+    err = CursorDeviceNewDevice(&dev);
+    if (err != noErr || !dev) { gBlk.cursorErr = err; return; }
+    dev->refCon = (long)&gBlk;                          /* how CursorThere knows it */
+    (void)CursorDeviceSetAcceleration(dev, 0x00010000);
+    (void)CursorDeviceSetButtons(dev, 1);
+    gBlk.dpi = kTpPointerDpi[gPrefs.pointerSpeed - 1];
+    (void)CursorDeviceUnitsPerInch(dev, (Fixed)gBlk.dpi << 16);
+    gBlk.cursor = dev;
+    gCursor = dev;                                      /* last: reports may come in between */
+}
+
+/* A sleep makes the system throw away all cursor devices and set up its own again, without a word to this driver.
+ * Moving the old one would then write to memory that is no longer ours, so every report looks for it in the system's
+ * list first. If it is gone, a notification without any alert gets us to system task time, where a new one can be made. */
+static NMRec gNote;
+static NMUPP gNoteProc;
+
+static pascal void NoteDone(NMRecPtr note)
+{
+    (void)NMRemove(note);
+    if (!gRemoving) MakeCursor();
+}
+
+static Boolean CursorThere(void)
+{
+    CursorDevicePtr dev = nil;
+    int i;
+    if (!gCursor) return false;
+    for (i = 0; i < 64; i++) {
+        if (CursorDeviceNextDevice(&dev) != noErr || !dev) break;
+        if (dev == gCursor && dev->refCon == (long)&gBlk) return true;
+    }
+    gCursor = nil;
+    gBlk.cursor = nil;
+    gButton = 0;
+    ControlKey(0);
+    if (gNoteProc && !gRemoving) {
+        gNote.qType = nmType;
+        gNote.nmResp = gNoteProc;                       /* no mark, icon, sound or text */
+        (void)NMRemove(&gNote);                         /* never in the queue twice */
+        (void)NMInstall(&gNote);
+    }
+    return false;
 }
 
 static void DropCursor(void)
 {
-    if (!gCursor) return;
+    (void)NMRemove(&gNote);                             /* one still waiting must not run */
+    if (!CursorThere()) return;
     PressButton(0, 0);
     gBlk.cursor = nil;
     (void)CursorDeviceDisposeDevice(gCursor);
@@ -440,11 +457,8 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     if (err != noErr) { Fail(err); return err; }
 
     LoadPrefs();
-    MakeCursor();
-    if (gCursor) {
-        (void)CursorDeviceUnitsPerInch(gCursor, (Fixed)kTpPointerDpi[gPrefs.pointerSpeed - 1] << 16);
-        gBlk.dpi = kTpPointerDpi[gPrefs.pointerSpeed - 1];
-    }
+    if (!gNoteProc) gNoteProc = NewNMUPP(NoteDone);
+    if (!CursorThere()) MakeCursor();
     LoadScrolling();
     if (gHook) gHook->speed = kTpScrollRate[gPrefs.scrollSpeed - 1];
     gIface = ref;
@@ -468,7 +482,7 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
     if (what == kNotifySystemSleepDemand) gBlk.sleeps++;
-    if (what == kNotifySystemSleepWakeUp) { gBlk.wakes++; gSettle = kSettle; gWoke = 1; }
+    if (what == kNotifySystemSleepWakeUp) gBlk.wakes++;
     /* A stopped chain has nothing in flight, so it is safe to start it again after sleep. */
     if (what == kNotifySystemSleepWakeUp && gIface != 0 && !gRemoving && gStage == kTpStStopped) {
         gStalls = 0;
