@@ -39,6 +39,7 @@ static const unsigned char kHook[] = {
 #define kMaxReinits      20
 #define kFastRetries     20             /* starts a second apart; then */
 #define kSlowRetry       10             /* seconds between them */
+#define kLogged          4              /* failed starts that are listed; the rest are only counted */
 #define kWakeLook        3              /* seconds after a wake */
 #define kNoteAgain       600            /* ticks */
 
@@ -53,7 +54,7 @@ static TpPrefs       gPrefs;
 static struct { USBPB pb; UInt8 pad[128]; } gIo;    /* the USL writes past the USBPB */
 static USBInterfaceRef gIface;
 static USBPipeRef      gPipe;
-static UInt8           gMode[8];
+static UInt8           gMode[8], gStatus[2];
 static UInt8           gReport[kTpReportMax];
 static volatile UInt32 gRemoving, gStage, gDepth, gStalls, gReinits;
 static volatile UInt32 gAsleep, gRetries, gWait, gWakeLook, gWakeReads, gFirst;
@@ -73,6 +74,7 @@ static void Event(UInt32 what, SInt32 value)
     e->tick = TickCount();
     e->what = what;
     e->value = value;
+    e->stage = gStage;
     gBlk.events++;
 }
 
@@ -197,8 +199,9 @@ static void Pointer(void)
 
 static void ClearStall(void)
 {
+    OSStatus err = fpClearStall(gPipe);
     gBlk.clears++;
-    Event('C', fpClearStall(gPipe));
+    if (gRetries <= kLogged) Event('C', err);
 }
 
 static void Restart(void)
@@ -221,7 +224,7 @@ static void Done(USBPB *pb)
     UInt32 i;
 
     if (gRemoving) return;
-    if (st != noErr) Event('E', st);
+    if (st != noErr && gRetries <= kLogged) Event('E', st);
 
     switch (gStage) {
     case kTpStConfigure:
@@ -273,9 +276,19 @@ static void Done(USBPB *pb)
                 gStage = kTpStStopped;
         }
         break;
+    case kTpStProbe:                                    /* does the device itself still answer? */
+        Event('D', st);
+        gStage = kTpStReadMode;
+        break;
     default:
         gStage = kTpStStopped;
         break;
+    }
+    /* Once a sleep has begun, nothing new is sent: a request cut off by it may leave the pad deaf. After the wake Tick
+     * starts again from the mode. */
+    if (gAsleep) {
+        if (gStage != kTpStStopped) Event('P', st);
+        gStage = kTpStStopped;
     }
     Step();
 }
@@ -328,6 +341,13 @@ static void Step(void)
         Request(0x21, 9);                               /* OUT, SET_REPORT */
         err = fpDeviceRequest(&gIo.pb);
         break;
+    case kTpStProbe:
+        gIo.pb.usb.cntl.BMRequestType = 0x80;           /* standard, device, IN */
+        gIo.pb.usb.cntl.BRequest = 0;                   /* GET_STATUS */
+        gIo.pb.usbBuffer = gStatus;
+        gIo.pb.usbReqCount = 2;
+        err = fpDeviceRequest(&gIo.pb);
+        break;
     case kTpStFindPipe:
         gIo.pb.usbFlags = kUSBIn;
         gIo.pb.usbClassType = kUSBInterrupt;
@@ -350,7 +370,7 @@ static void Step(void)
     /* As in Apple's samples: noErr and kUSBPending both mean the completion will run. Never submit
      * the block a second time on a guess. Anything else: no completion is coming. */
     if (err != noErr && err != kUSBPending) {
-        Event('R', err);
+        if (gRetries <= kLogged) Event('R', err);
         Fail(err);
         gStage = kTpStStopped;
         gBlk.stage = kTpStStopped;
@@ -377,8 +397,9 @@ static pascal void Tick(TMTaskPtr task)
                 gStalls = 0;
                 gBlk.revived++;
                 gFirst = 1;
-                Event('G', (SInt32)gRetries);
+                if (gRetries <= kLogged) Event('G', (SInt32)gRetries);
                 Restart();
+                if (gRetries == 3) gStage = kTpStProbe;
                 Step();
             }
         } else if (gWakeLook && --gWakeLook == 0 && gStage == kTpStRead && gBlk.reads == gWakeReads) {

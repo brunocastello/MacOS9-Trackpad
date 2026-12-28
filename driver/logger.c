@@ -87,7 +87,7 @@ static void SaveEvents(short ref, OSErr *err)
         const TpEvent *e = &gB->event[i % kTpEvents];
         char what[2];
         what[0] = (char)e->what; what[1] = 0;
-        Put("  "); PutNum(e->tick); Put(" "); Put(what); Put(" "); PutNum(e->value);
+        Put("  "); PutNum(e->tick); Put(" "); Put(what); Put(" "); PutNum(e->value); Put(" stage "); PutNum(e->stage);
         if (*err == noErr) *err = Flush(ref);
     }
 }
