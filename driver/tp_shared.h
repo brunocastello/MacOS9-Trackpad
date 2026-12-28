@@ -5,14 +5,14 @@
 #define kTpSelector   'TPdb'
 #define kTpScrollSelector 'TPsl'        /* a TpScrollBlock, for the 68K scrolling code */
 #define kTpScrollMagic    0x54505331UL  /* 'TPS1' */
-#define kTpMagic      0x54504239UL      /* 'TPB9' */
+#define kTpMagic      0x54504241UL      /* 'TPBA' */
 #define kTpEvents     48
 #define kTpReportMax  96
 #define kTpDefaultDpi 200
 #define kTpReportLen  81
 
 enum { kTpStLoaded = 0, kTpStConfigure, kTpStReadMode, kTpStWriteMode, kTpStVerifyMode,
-       kTpStFindPipe, kTpStRead, kTpStStopped, kTpStProbe };
+       kTpStFindPipe, kTpStRead, kTpStStopped, kTpStProbe, kTpStReset, kTpStSetConfig };
 
 typedef struct {                        /* 4 byte fields only: 68K and PowerPC agree */
     UInt32          magic;
@@ -26,7 +26,8 @@ typedef struct {
     volatile UInt32 stage;
 } TpEvent;                              /* 'S' sleep, 'W' wake, 'E' request ended with an error, 'R' refused at once,
                                          * 'C' stall cleared, 'A' read taken back, 'G' started again, '1' first report since then,
-                                         * 'P' parked for the sleep, 'D' the device's answer to GET_STATUS */
+                                         * 'P' parked for the sleep, 'D' the device's answer to GET_STATUS,
+                                         * 'U' result of the USB reset, 'F' of the configuration after it */
 
 typedef struct {
     UInt32          magic;

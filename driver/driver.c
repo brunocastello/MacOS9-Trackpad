@@ -46,7 +46,7 @@ static const unsigned char kHook[] = {
 typedef OSStatus (*TpUSBCall)(USBPB *pb);
 typedef OSStatus (*TpClearStall)(USBPipeRef ref);
 
-static TpUSBCall    fpConfigureInterface, fpDeviceRequest, fpFindNextPipe, fpIntRead;
+static TpUSBCall    fpConfigureInterface, fpDeviceRequest, fpFindNextPipe, fpIntRead, fpResetDevice;
 static TpClearStall fpClearStall, fpAbortPipe;
 static TpBlock      gBlk;
 static TpScrollBlock gScroll;
@@ -278,7 +278,17 @@ static void Done(USBPB *pb)
         break;
     case kTpStProbe:                                    /* does the device itself still answer? */
         Event('D', st);
-        gStage = kTpStReadMode;
+        gStage = st == noErr ? kTpStReadMode : kTpStReset;
+        break;
+    /* A sleep can make the pad forget its USB address: then nothing reaches it any more. A reset of its port has the system
+     * give it the address again. It is alone in its device, the keyboard is not on USB. */
+    case kTpStReset:
+        Event('U', st);
+        gStage = st == noErr ? kTpStSetConfig : kTpStStopped;
+        break;
+    case kTpStSetConfig:
+        Event('F', st);
+        gStage = st == noErr ? kTpStReadMode : kTpStStopped;
         break;
     default:
         gStage = kTpStStopped;
@@ -348,6 +358,15 @@ static void Step(void)
         gIo.pb.usbReqCount = 2;
         err = fpDeviceRequest(&gIo.pb);
         break;
+    case kTpStReset:
+        err = fpResetDevice(&gIo.pb);                   /* takes the interface's reference too */
+        break;
+    case kTpStSetConfig:
+        gIo.pb.usb.cntl.BMRequestType = 0x00;           /* standard, device, OUT */
+        gIo.pb.usb.cntl.BRequest = 9;                   /* SET_CONFIGURATION */
+        gIo.pb.usb.cntl.WValue = 1;
+        err = fpDeviceRequest(&gIo.pb);
+        break;
     case kTpStFindPipe:
         gIo.pb.usbFlags = kUSBIn;
         gIo.pb.usbClassType = kUSBInterrupt;
@@ -399,7 +418,7 @@ static pascal void Tick(TMTaskPtr task)
                 gFirst = 1;
                 if (gRetries <= kLogged) Event('G', (SInt32)gRetries);
                 Restart();
-                if (gRetries == 3) gStage = kTpStProbe;
+                if (gRetries % 4 == 2) gStage = kTpStProbe;       /* and the reset, if there is no answer */
                 Step();
             }
         } else if (gWakeLook && --gWakeLook == 0 && gStage == kTpStRead && gBlk.reads == gWakeReads) {
@@ -449,6 +468,7 @@ static OSStatus LoadUSB(void)
     if (err == noErr) err = Find(conn, "\pUSBIntRead", &fpIntRead);
     if (err == noErr) err = Find(conn, "\pUSBClearPipeStallByReference", &fpClearStall);
     if (err == noErr) err = Find(conn, "\pUSBAbortPipeByReference", &fpAbortPipe);
+    if (err == noErr) err = Find(conn, "\pUSBResetDevice", &fpResetDevice);
     return err;
 }
 
@@ -559,8 +579,7 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
 {
 #pragma unused(dev)
     OSStatus err;
-    /* The internal keyboard is another interface of this same USB device: take the mouse one only,
-     * and let the system's own driver have anything else. */
+    /* The mouse interface only; the system's own driver may have anything else. */
     if (iface == nil || iface->interfaceClass != 3 || iface->interfaceProtocol != 2) return paramErr;
     if (gIface == ref && !gRemoving) return noErr;
     /* First load, or the system took the device away (sleep) and is handing it back. */
