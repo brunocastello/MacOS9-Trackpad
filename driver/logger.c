@@ -60,6 +60,22 @@ static void PowerLine(void)
     Put("  restarts "); PutNum(gB->restarts); Put("  short reports "); PutNum(gB->shortReports);
 }
 
+static void RepairLine(void)
+{
+    Put("level taken again "); PutNum(gB->relevels); Put("  reads revived "); PutNum(gB->revived);
+    Put("  taken back "); PutNum(gB->aborts); Put(" (error "); PutNum(gB->abortErr);
+    Put(")  cursor lost "); PutNum(gB->cursorLost); Put(" made "); PutNum(gB->cursorMade);
+    Put(" asked again "); PutNum(gB->cursorAgain);
+}
+
+static void HexOf(const volatile UInt8 *p, int n)
+{
+    UInt8 copy[kTpReportMax];
+    int i;
+    for (i = 0; i < n; i++) copy[i] = p[i];
+    PutHex(copy, n);
+}
+
 static void ScrollLine(void)
 {
     long value = 0;
@@ -103,6 +119,7 @@ static void Draw(WindowPtr w)
     Put("T = tap to click: "); Put(gB->tapOff ? "OFF" : "ON"); Put("   taps "); PutNum(gB->taps);
     Put("   right clicks "); PutNum(gB->rightClicks); Show(&y);
     PowerLine(); Show(&y);
+    RepairLine(); Show(&y);
     ScrollLine(); Show(&y);
     y += 16;
     Put("S = save the log to the desktop      Q = quit"); Show(&y);
@@ -135,6 +152,12 @@ static OSErr Save(void)
     gLen = 0;
     Summary(); err = Flush(ref);
     PowerLine(); if (err == noErr) err = Flush(ref);
+    RepairLine(); if (err == noErr) err = Flush(ref);
+    Put("fingers "); PutNum(gB->fingers); Put("  cursor device "); PutNum((long)gB->cursor);
+    Put(" error "); PutNum(gB->cursorErr); if (err == noErr) err = Flush(ref);
+    Put("level was "); HexOf(gB->levelWas, 32); if (err == noErr) err = Flush(ref);
+    Put("level now "); HexOf(gB->levelNow, 32); if (err == noErr) err = Flush(ref);
+    Put("report "); HexOf(gB->last, kTpReportLen); if (err == noErr) err = Flush(ref);
     ScrollLine(); if (err == noErr) err = Flush(ref);
     Put("lastErr "); PutNum(gB->lastErr); Put(" errStage "); PutNum(gB->errStage);
     Put(" iface "); PutNum(gB->ifaceNum); if (err == noErr) err = Flush(ref);

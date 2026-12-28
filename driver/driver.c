@@ -17,6 +17,7 @@
 #include <USB.h>
 #include <CursorDevices.h>
 #include <Notification.h>
+#include <Timer.h>
 #include "tp_shared.h"
 #include "motion.h"
 #include "tp_prefs.h"
@@ -36,12 +37,15 @@ static const unsigned char kHook[] = {
 #define kMaxDepth        8
 #define kMaxStalls       20
 #define kMaxReinits      20
+#define kMaxRetries      20             /* starts without a report in between */
+#define kSilent          5              /* seconds without a report: the pad sends them all the time */
+#define kNoteAgain       600            /* ticks */
 
 typedef OSStatus (*TpUSBCall)(USBPB *pb);
 typedef OSStatus (*TpClearStall)(USBPipeRef ref);
 
 static TpUSBCall    fpConfigureInterface, fpDeviceRequest, fpFindNextPipe, fpIntRead;
-static TpClearStall fpClearStall;
+static TpClearStall fpClearStall, fpAbortPipe;
 static TpBlock      gBlk;
 static TpScrollBlock gScroll;
 static TpPrefs       gPrefs;
@@ -51,6 +55,7 @@ static USBPipeRef      gPipe;
 static UInt8           gMode[8];
 static UInt8           gReport[kTpReportMax];
 static volatile UInt32 gRemoving, gStage, gDepth, gStalls, gReinits;
+static volatile UInt32 gAsleep, gRetries, gSilent, gLastReads;
 static TpMotion        gMotion;
 static CursorDevicePtr gCursor;
 static UInt8           gButton;
@@ -58,6 +63,7 @@ static UInt32          gClicking;
 static UInt8           gControl;       /* we are holding Control down for a secondary click */
 
 static void Step(void);
+static void AskForCursor(void);
 static Boolean CursorThere(void);
 
 static void Fail(OSStatus err)
@@ -153,6 +159,11 @@ static void Pointer(void)
     gMotion.dragOn = gPrefs.drag;
     TpMotionFrame(&gMotion, gReport, &dx, &dy);
     gBlk.fingers = gMotion.fingers;
+    if (gBlk.relevels != (UInt32)gMotion.relevels) {
+        gBlk.relevels = gMotion.relevels;
+        Copy(gBlk.levelWas, gMotion.levelWas, 32);
+        Copy(gBlk.levelNow, gMotion.levelNow, 32);
+    }
     WatchForFinder();
     if (gMotion.scroll && gPrefs.scroll) {
         gScroll.lines += gPrefs.invert ? -gMotion.scroll : gMotion.scroll;
@@ -225,6 +236,7 @@ static void Done(USBPB *pb)
             UInt32 n = pb->usbActCount;
             if (n > kTpReportMax) n = kTpReportMax;
             gBlk.reads++;
+            gStalls = 0;
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
             if (n == kTpReportLen) { gReinits = 0; Pointer(); }
@@ -320,6 +332,60 @@ static void Step(void)
     gDepth--;
 }
 
+/* Once a second, at interrupt level. Around a sleep a read can end with an error after the wake was announced, or never
+ * end; nothing else would start the reads again. Not while asleep: the controller is suspended then. */
+static TMTask   gTimer;
+static TimerUPP gTimerProc;
+static UInt8    gTimerIn;
+
+static pascal void Tick(TMTaskPtr task)
+{
+    if (gRemoving) return;
+    if (!gAsleep) {
+        if (gStage == kTpStStopped) {                   /* nothing in flight: safe to start */
+            gSilent = 0;
+            if (gRetries < kMaxRetries) {
+                gRetries++;
+                gStalls = 0;
+                gBlk.revived++;
+                Restart();
+                Step();
+            }
+        } else if (gBlk.reads != gLastReads) {
+            gLastReads = gBlk.reads;
+            gSilent = gRetries = 0;
+        } else if (gStage == kTpStRead && ++gSilent >= kSilent) {
+            gSilent = 0;
+            if (gRetries < kMaxRetries) {
+                gRetries++;
+                gBlk.aborts++;
+                gBlk.abortErr = fpAbortPipe(gPipe);     /* the read ends with an error; the next tick starts again */
+            }
+        }
+    }
+    PrimeTime((QElemPtr)task, 1000);
+}
+
+static void StopTimer(void)
+{
+    if (!gTimerIn) return;
+    gTimerIn = 0;
+    RmvTime((QElemPtr)&gTimer);
+}
+
+static void StartTimer(void)
+{
+    StopTimer();
+    if (!gTimerProc) gTimerProc = NewTimerUPP(Tick);
+    if (!gTimerProc) return;
+    gTimer.tmAddr = gTimerProc;
+    gTimer.tmWakeUp = 0;
+    gTimer.tmReserved = 0;
+    InsTime((QElemPtr)&gTimer);
+    gTimerIn = 1;
+    PrimeTime((QElemPtr)&gTimer, 1000);
+}
+
 static OSStatus Find(CFragConnectionID conn, ConstStr255Param name, void *out)
 {
     CFragSymbolClass cls;
@@ -337,6 +403,7 @@ static OSStatus LoadUSB(void)
     if (err == noErr) err = Find(conn, "\pUSBFindNextPipe", &fpFindNextPipe);
     if (err == noErr) err = Find(conn, "\pUSBIntRead", &fpIntRead);
     if (err == noErr) err = Find(conn, "\pUSBClearPipeStallByReference", &fpClearStall);
+    if (err == noErr) err = Find(conn, "\pUSBAbortPipeByReference", &fpAbortPipe);
     return err;
 }
 
@@ -370,6 +437,7 @@ static void MakeCursor(void)
     (void)CursorDeviceSetButtons(dev, 1);
     gBlk.dpi = kTpPointerDpi[gPrefs.pointerSpeed - 1];
     (void)CursorDeviceUnitsPerInch(dev, (Fixed)gBlk.dpi << 16);
+    gBlk.cursorMade++;
     gBlk.cursor = dev;
     gCursor = dev;                                      /* last: reports may come in between */
 }
@@ -380,17 +448,32 @@ static void MakeCursor(void)
 static NMRec gNote;
 static NMUPP gNoteProc;
 
+static UInt32 gNoteTick;
+
 static pascal void NoteDone(NMRecPtr note)
 {
     (void)NMRemove(note);
     if (!gRemoving) MakeCursor();
 }
 
+static void AskForCursor(void)
+{
+    if (!gNoteProc || gRemoving) return;
+    gNoteTick = TickCount() | 1;
+    gNote.qType = nmType;
+    gNote.nmResp = gNoteProc;                           /* no mark, icon, sound or text */
+    (void)NMRemove(&gNote);                             /* never in the queue twice */
+    (void)NMInstall(&gNote);
+}
+
 static Boolean CursorThere(void)
 {
     CursorDevicePtr dev = nil;
     int i;
-    if (!gCursor) return false;
+    if (!gCursor) {                                     /* not made yet, or that failed: ask again now and then */
+        if (gNoteTick && TickCount() - gNoteTick > kNoteAgain) { gBlk.cursorAgain++; AskForCursor(); }
+        return false;
+    }
     for (i = 0; i < 64; i++) {
         if (CursorDeviceNextDevice(&dev) != noErr || !dev) break;
         if (dev == gCursor && dev->refCon == (long)&gBlk) return true;
@@ -399,12 +482,8 @@ static Boolean CursorThere(void)
     gBlk.cursor = nil;
     gButton = 0;
     ControlKey(0);
-    if (gNoteProc && !gRemoving) {
-        gNote.qType = nmType;
-        gNote.nmResp = gNoteProc;                       /* no mark, icon, sound or text */
-        (void)NMRemove(&gNote);                         /* never in the queue twice */
-        (void)NMInstall(&gNote);
-    }
+    gBlk.cursorLost++;
+    AskForCursor();
     return false;
 }
 
@@ -463,8 +542,11 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     if (gHook) gHook->speed = kTpScrollRate[gPrefs.scrollSpeed - 1];
     gIface = ref;
     gRemoving = 0;
+    gAsleep = gRetries = gSilent = 0;
+    gLastReads = gBlk.reads;
     gStage = kTpStConfigure;
     Step();
+    StartTimer();
     return noErr;
 }
 
@@ -472,6 +554,7 @@ static OSStatus Finalize(USBDeviceRef device, USBDeviceDescriptorPtr desc)
 {
 #pragma unused(device, desc)
     gRemoving = 1;
+    StopTimer();
     gIface = 0;
     DropCursor();
     return noErr;
@@ -481,13 +564,11 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 {
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
-    if (what == kNotifySystemSleepDemand) gBlk.sleeps++;
-    if (what == kNotifySystemSleepWakeUp) gBlk.wakes++;
-    /* A stopped chain has nothing in flight, so it is safe to start it again after sleep. */
-    if (what == kNotifySystemSleepWakeUp && gIface != 0 && !gRemoving && gStage == kTpStStopped) {
-        gStalls = 0;
-        Restart();
-        Step();
+    if (what == kNotifySystemSleepDemand) { gBlk.sleeps++; gAsleep = 1; }
+    if (what == kNotifySystemSleepWakeUp) {             /* Tick starts the reads again if they stopped */
+        gBlk.wakes++;
+        gRetries = gSilent = 0;
+        gAsleep = 0;
     }
     return noErr;
 }

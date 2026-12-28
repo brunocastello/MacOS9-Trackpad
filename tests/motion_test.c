@@ -119,6 +119,34 @@ int main(void)
             if (downs != c[n].downs || prev || movedDown != (n == 2)) bad++;
         }
     }
+    /* the lid closed over the pad lowers every reading; after it opens the pointer must work again. A finger may rest. */
+    {
+        int shift, k, s0, frac, i2;
+        for (shift = 0; shift <= 30; shift += 5) {
+            static TpMotion s; long moved = 0; memset(&s, 0, sizeof s);
+            for (k = 0; k < 1700; k++) {
+                memset(r, k >= 500 && k < 1200 ? 40 - shift : 40, 81); r[80] = 0;
+                for (i2 = 9; i2 < 16; i2++) r[i2 < 8 ? 5 * i2 + 1 : 5 * (i2 - 8) + 3] = 0;      /* 9 Y sensors */
+                if (k >= 1400) { s0 = 1 + (k - 1400) / 60; frac = (k - 1400) % 60;
+                                 r[5 * s0 + 2] += 35 * (60 - frac) / 60; r[5 * (s0 + 1) + 2] += 35 * frac / 60; r[1 + 5 * 4] += 35; }
+                TpMotionFrame(&s, r, &dx, &dy); moved += dx;
+            }
+            printf("lid shift %d: moved %ld, level taken again %d\n", shift, moved, s.relevels);
+            if (moved < 200) bad++;
+        }
+        {
+            static TpMotion s; long moved = 0; memset(&s, 0, sizeof s);
+            frame(r, -1, -1, 0); TpMotionFrame(&s, r, &dx, &dy);
+            for (k = 0; k < 1500; k++) { frame(r, 2, -1, 0); TpMotionFrame(&s, r, &dx, &dy); }
+            for (k = 0; k < 240; k++) {
+                memset(r, 40, 81); r[80] = 0; r[1 + 5 * 4] = 75; s0 = 2 + k / 60; frac = k % 60;
+                r[5 * s0 + 2] += 35 * (60 - frac) / 60; r[5 * (s0 + 1) + 2] += 35 * frac / 60;
+                TpMotionFrame(&s, r, &dx, &dy); moved += dx;
+            }
+            printf("moves after resting 12 s: %ld\n", moved);
+            if (moved < 100) bad++;
+        }
+    }
     printf("half a second later: remembered %d; wrong finger counts: %d\n", m.twoRecently > 0, bad);
     return bad != 0;
 }

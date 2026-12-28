@@ -30,6 +30,11 @@
 #define TPM_JUMP     48         /* more than this in one report is not finger movement */
 #define TPM_FAST     8          /* movement per report above this counts double */
 #define TPM_LINE     8          /* position units per scroll tick */
+#define TPM_STILL    1000       /* reports (about 8 s) without any change over more than a finger: the resting level is wrong */
+#define TPM_MANY     10         /* sensors of both axes; a resting finger is on about 5 */
+#define TPM_WIDE     60         /* reports (half a second) with nearly the whole pad touched: the same */
+#define TPM_WIDEX    12         /* of 16 X sensors */
+#define TPM_WIDEY    7          /* of 9 Y sensors */
 
 typedef struct {
     int started, frame, touching, have, age, fingers;
@@ -47,6 +52,8 @@ typedef struct {
     int dragOn;                         /* set by the driver: tap, touch again and move */
     int hold, dragging, again;          /* button held after a tap; dragging; second click pending */
     int button;                         /* what tapping wants of the button now */
+    int still, wide, relevels;          /* the resting level was wrong and was taken again */
+    unsigned char ref[2 * TPM_N], levelWas[2 * TPM_N], levelNow[2 * TPM_N];
 } TpMotion;
 
 /* Two fingers moving up or down. The movement is counted from the start, so a quick swipe is not lost,
@@ -123,6 +130,33 @@ static long TpAxis(const int *delta, int *peak, int *fingers)
     return sum ? weighted * (TPM_PITCH * TPM_SUB) / sum : 0;
 }
 
+/* The resting level falls at once but rises only while nothing touches. If it was learned too low (the lid closed over the
+ * pad with the Mac awake can do that), an empty pad reads as a finger that never lifts. True if it was taken again. */
+static int TpRelevel(TpMotion *m, const unsigned char *v, const int *delta, int button)
+{
+    int i, x = 0, y = 0, same = 1;
+    if (!m->touching || button || m->dragging) { m->still = m->wide = 0; return 0; }
+    for (i = 0; i < 2 * TPM_N; i++) {
+        int diff = (signed char)(v[i] - m->ref[i]);
+        if (diff > 2 || diff < -2) same = 0;
+        if (delta[i] >= TPM_HOLD) { if (i < TPM_N) x++; else y++; }
+    }
+    if (same && x + y >= TPM_MANY) m->still++;
+    else {
+        m->still = 0;
+        for (i = 0; i < 2 * TPM_N; i++) m->ref[i] = v[i];
+    }
+    m->wide = x >= TPM_WIDEX && y >= TPM_WIDEY ? m->wide + 1 : 0;
+    if (m->still < TPM_STILL && m->wide < TPM_WIDE) return 0;
+    for (i = 0; i < 2 * TPM_N; i++) {
+        m->levelWas[i] = m->base[i];
+        m->levelNow[i] = m->base[i] = v[i];
+    }
+    m->still = m->wide = 0;
+    m->relevels++;
+    return 1;
+}
+
 static long TpFollow(long anchor, long pos)
 {
     if (pos > anchor + TPM_DEAD) return pos - TPM_DEAD;
@@ -157,6 +191,7 @@ static void TpMotionFrame(TpMotion *m, const unsigned char *d, int *dx, int *dy)
     was = m->touching;
     need = was ? TPM_HOLD : TPM_TOUCH;
     m->touching = peakX >= need && peakY >= need;
+    if (TpRelevel(m, v, delta, d[80] & 1)) m->touching = 0;
     m->fingers = m->touching ? (fx > fy ? fx : fy) : 0;
 
     if (m->fingers >= 2) m->twoRecently = TPM_LATCH;

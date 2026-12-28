@@ -5,7 +5,7 @@
 #define kTpSelector   'TPdb'
 #define kTpScrollSelector 'TPsl'        /* a TpScrollBlock, for the 68K scrolling code */
 #define kTpScrollMagic    0x54505331UL  /* 'TPS1' */
-#define kTpMagic      0x54504236UL      /* 'TPB6' */
+#define kTpMagic      0x54504237UL      /* 'TPB7' */
 #define kTpReportMax  96
 #define kTpDefaultDpi 200
 #define kTpReportLen  81
@@ -40,6 +40,12 @@ typedef struct {
     volatile UInt32 taps, rightClicks;
     volatile UInt32 inits, sleeps, wakes, restarts, shortReports;
     volatile UInt32 scrollState;        /* how far setting up the scrolling code got */
+    volatile UInt32 relevels;           /* the sensors' resting level was wrong and was taken again */
+    volatile UInt32 revived;            /* the reads had stopped and were started again */
+    volatile UInt32 aborts;             /* a read without an answer was taken back */
+    volatile SInt32 abortErr;
+    volatile UInt32 cursorLost, cursorMade, cursorAgain;    /* the cursor device; asked for once more */
+    volatile UInt8  levelWas[32], levelNow[32];             /* at the last relevel: 16 X, 16 Y */
 } TpBlock;
 
 #endif
