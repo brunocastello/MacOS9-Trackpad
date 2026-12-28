@@ -62,11 +62,13 @@ static void PowerLine(void)
 
 static void RepairLine(void)
 {
-    Put("level taken again "); PutNum(gB->relevels); Put("  reads revived "); PutNum(gB->revived);
+    Put("stalls "); PutNum(gB->clears); Put("  level taken again "); PutNum(gB->relevels); Put("  reads revived "); PutNum(gB->revived);
     Put("  taken back "); PutNum(gB->aborts); Put(" (error "); PutNum(gB->abortErr);
     Put(")  cursor lost "); PutNum(gB->cursorLost); Put(" made "); PutNum(gB->cursorMade);
     Put(" asked again "); PutNum(gB->cursorAgain);
 }
+
+static OSErr Flush(short ref);
 
 static void HexOf(const volatile UInt8 *p, int n)
 {
@@ -74,6 +76,20 @@ static void HexOf(const volatile UInt8 *p, int n)
     int i;
     for (i = 0; i < n; i++) copy[i] = p[i];
     PutHex(copy, n);
+}
+
+static void SaveEvents(short ref, OSErr *err)
+{
+    UInt32 i = gB->events > kTpEvents ? gB->events - kTpEvents : 0;
+    Put("stalls cleared "); PutNum(gB->clears); Put("  events "); PutNum(gB->events); Put("  now "); PutNum(TickCount());
+    if (*err == noErr) *err = Flush(ref);
+    for (; i < gB->events; i++) {
+        const TpEvent *e = &gB->event[i % kTpEvents];
+        char what[2];
+        what[0] = (char)e->what; what[1] = 0;
+        Put("  "); PutNum(e->tick); Put(" "); Put(what); Put(" "); PutNum(e->value);
+        if (*err == noErr) *err = Flush(ref);
+    }
 }
 
 static void ScrollLine(void)
@@ -155,6 +171,7 @@ static OSErr Save(void)
     RepairLine(); if (err == noErr) err = Flush(ref);
     Put("fingers "); PutNum(gB->fingers); Put("  cursor device "); PutNum((long)gB->cursor);
     Put(" error "); PutNum(gB->cursorErr); if (err == noErr) err = Flush(ref);
+    SaveEvents(ref, &err);
     Put("level was "); HexOf(gB->levelWas, 32); if (err == noErr) err = Flush(ref);
     Put("level now "); HexOf(gB->levelNow, 32); if (err == noErr) err = Flush(ref);
     Put("report "); HexOf(gB->last, kTpReportLen); if (err == noErr) err = Flush(ref);

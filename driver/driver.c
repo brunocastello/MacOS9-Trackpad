@@ -37,8 +37,9 @@ static const unsigned char kHook[] = {
 #define kMaxDepth        8
 #define kMaxStalls       20
 #define kMaxReinits      20
-#define kMaxRetries      20             /* starts without a report in between */
-#define kSilent          5              /* seconds without a report: the pad sends them all the time */
+#define kFastRetries     20             /* starts a second apart; then */
+#define kSlowRetry       10             /* seconds between them */
+#define kWakeLook        3              /* seconds after a wake */
 #define kNoteAgain       600            /* ticks */
 
 typedef OSStatus (*TpUSBCall)(USBPB *pb);
@@ -55,7 +56,7 @@ static USBPipeRef      gPipe;
 static UInt8           gMode[8];
 static UInt8           gReport[kTpReportMax];
 static volatile UInt32 gRemoving, gStage, gDepth, gStalls, gReinits;
-static volatile UInt32 gAsleep, gRetries, gSilent, gLastReads;
+static volatile UInt32 gAsleep, gRetries, gWait, gWakeLook, gWakeReads, gFirst;
 static TpMotion        gMotion;
 static CursorDevicePtr gCursor;
 static UInt8           gButton;
@@ -65,6 +66,15 @@ static UInt8           gControl;       /* we are holding Control down for a seco
 static void Step(void);
 static void AskForCursor(void);
 static Boolean CursorThere(void);
+
+static void Event(UInt32 what, SInt32 value)
+{
+    TpEvent *e = &gBlk.event[gBlk.events % kTpEvents];
+    e->tick = TickCount();
+    e->what = what;
+    e->value = value;
+    gBlk.events++;
+}
 
 static void Fail(OSStatus err)
 {
@@ -135,7 +145,7 @@ static void LoadScrolling(void)
     if (gHook) gBlk.scrollState = 4;
 }
 
-/* Reports arrive all the time, so the Finder is noticed as soon as it runs: the system is then up. */
+/* Looked for at every report: once the Finder runs, the system is up. */
 static void WatchForFinder(void)
 {
     const UInt8 *n = kCurApName;
@@ -185,6 +195,12 @@ static void Pointer(void)
     }
 }
 
+static void ClearStall(void)
+{
+    gBlk.clears++;
+    Event('C', fpClearStall(gPipe));
+}
+
 static void Restart(void)
 {
     gMotion.started = 0;
@@ -205,6 +221,7 @@ static void Done(USBPB *pb)
     UInt32 i;
 
     if (gRemoving) return;
+    if (st != noErr) Event('E', st);
 
     switch (gStage) {
     case kTpStConfigure:
@@ -236,7 +253,8 @@ static void Done(USBPB *pb)
             UInt32 n = pb->usbActCount;
             if (n > kTpReportMax) n = kTpReportMax;
             gBlk.reads++;
-            gStalls = 0;
+            gStalls = gRetries = 0;
+            if (gFirst) { gFirst = 0; Event('1', (SInt32)pb->usbActCount); }
             gBlk.lastLen = n;
             Copy(gBlk.last, gReport, kTpReportMax);
             if (n == kTpReportLen) { gReinits = 0; Pointer(); }
@@ -250,7 +268,7 @@ static void Done(USBPB *pb)
             Fail(st);
             if (st == kUSBPipeStalledError && gStalls < kMaxStalls) {
                 gStalls++;
-                (void)fpClearStall(gPipe);
+                ClearStall();
             } else
                 gStage = kTpStStopped;
         }
@@ -319,12 +337,20 @@ static void Step(void)
         gIo.pb.usbBuffer = gReport;
         gIo.pb.usbReqCount = kTpReportLen;              /* one raw report on this model */
         err = fpIntRead(&gIo.pb);
+        /* A read that ended with an error leaves the pipe stalled, whatever the error was, and then every new one is
+         * refused until that is cleared. Refused means that no completion comes, so once more is safe; never a loop. */
+        if (err == kUSBPipeStalledError) {
+            ClearStall();
+            gIo.pb.usbStatus = noErr;
+            err = fpIntRead(&gIo.pb);
+        }
         break;
     }
 
     /* As in Apple's samples: noErr and kUSBPending both mean the completion will run. Never submit
      * the block a second time on a guess. Anything else: no completion is coming. */
     if (err != noErr && err != kUSBPending) {
+        Event('R', err);
         Fail(err);
         gStage = kTpStStopped;
         gBlk.stage = kTpStStopped;
@@ -332,8 +358,10 @@ static void Step(void)
     gDepth--;
 }
 
-/* Once a second, at interrupt level. Around a sleep a read can end with an error after the wake was announced, or never
- * end; nothing else would start the reads again. Not while asleep: the controller is suspended then. */
+/* Once a second, at interrupt level. Around a sleep a read can end with an error after the wake was announced; nothing else
+ * would start the reads again. Not while asleep: the controller is suspended then. The pad may send nothing while nobody
+ * touches it, so silence is no error. Only once after a wake a read that got nothing is taken back and posted again, as
+ * the Bluetooth module on the same controller needs it. */
 static TMTask   gTimer;
 static TimerUPP gTimerProc;
 static UInt8    gTimerIn;
@@ -343,24 +371,20 @@ static pascal void Tick(TMTaskPtr task)
     if (gRemoving) return;
     if (!gAsleep) {
         if (gStage == kTpStStopped) {                   /* nothing in flight: safe to start */
-            gSilent = 0;
-            if (gRetries < kMaxRetries) {
+            if (gRetries < kFastRetries || ++gWait >= kSlowRetry) {
+                gWait = 0;
                 gRetries++;
                 gStalls = 0;
                 gBlk.revived++;
+                gFirst = 1;
+                Event('G', (SInt32)gRetries);
                 Restart();
                 Step();
             }
-        } else if (gBlk.reads != gLastReads) {
-            gLastReads = gBlk.reads;
-            gSilent = gRetries = 0;
-        } else if (gStage == kTpStRead && ++gSilent >= kSilent) {
-            gSilent = 0;
-            if (gRetries < kMaxRetries) {
-                gRetries++;
-                gBlk.aborts++;
-                gBlk.abortErr = fpAbortPipe(gPipe);     /* the read ends with an error; the next tick starts again */
-            }
+        } else if (gWakeLook && --gWakeLook == 0 && gStage == kTpStRead && gBlk.reads == gWakeReads) {
+            gBlk.aborts++;
+            Event('A', 0);
+            gBlk.abortErr = fpAbortPipe(gPipe);         /* the read ends with an error; the next tick starts again */
         }
     }
     PrimeTime((QElemPtr)task, 1000);
@@ -542,8 +566,8 @@ static OSStatus InitInterface(UInt32 num, USBInterfaceDescriptorPtr iface,
     if (gHook) gHook->speed = kTpScrollRate[gPrefs.scrollSpeed - 1];
     gIface = ref;
     gRemoving = 0;
-    gAsleep = gRetries = gSilent = 0;
-    gLastReads = gBlk.reads;
+    gAsleep = gRetries = gWait = gWakeLook = 0;
+    gFirst = 1;
     gStage = kTpStConfigure;
     Step();
     StartTimer();
@@ -564,10 +588,14 @@ static OSStatus Notify(USBDriverNotification what, void *pointer, UInt32 refcon)
 {
 #pragma unused(pointer, refcon)
     if (what == kNotifyDriverBeingRemoved) gRemoving = 1;
-    if (what == kNotifySystemSleepDemand) { gBlk.sleeps++; gAsleep = 1; }
+    if (what == kNotifySystemSleepDemand) { gBlk.sleeps++; gAsleep = 1; Event('S', (SInt32)gStage); }
     if (what == kNotifySystemSleepWakeUp) {             /* Tick starts the reads again if they stopped */
         gBlk.wakes++;
-        gRetries = gSilent = 0;
+        Event('W', (SInt32)gStage);
+        gRetries = gWait = 0;
+        gFirst = 1;
+        gWakeReads = gBlk.reads;
+        gWakeLook = kWakeLook;
         gAsleep = 0;
     }
     return noErr;
